@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import { type MeResponse, visibleNav } from "@/lib/nav";
+import { ThemeToggle } from "./theme-toggle";
 
 export function Nav({ me }: { me: MeResponse }) {
   const pathname = usePathname();
@@ -31,7 +32,7 @@ export function Nav({ me }: { me: MeResponse }) {
           <span className="text-sm font-semibold tracking-tight">RFApp</span>
         </Link>
 
-        <nav className="flex flex-1 items-center gap-1 overflow-x-auto">
+        <nav className="no-scrollbar flex flex-1 items-center gap-1 overflow-x-auto">
           {items.map((item) => {
             const active = pathname === item.href;
             if (item.soon) {
@@ -68,6 +69,8 @@ export function Nav({ me }: { me: MeResponse }) {
           <p className="text-sm font-medium leading-tight">{displayName}</p>
           <p className="text-xs text-slate-500">{subtitle}</p>
         </div>
+
+        <ThemeToggle />
 
         <button
           type="button"

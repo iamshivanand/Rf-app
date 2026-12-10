@@ -11,7 +11,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { colors, radius, spacing } from "@/theme";
+import { radius, spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
 export function Screen({
   children,
@@ -22,6 +22,7 @@ export function Screen({
   scroll?: boolean;
   contentStyle?: ViewStyle;
 }) {
+  const { styles } = useThemedStyles(createStyles);
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
       {scroll ? (
@@ -46,10 +47,12 @@ export function Card({
   children: ReactNode;
   style?: ViewStyle | ViewStyle[];
 }) {
+  const { styles } = useThemedStyles(createStyles);
   return <View style={[styles.card, style]}>{children}</View>;
 }
 
 export function SectionTitle({ children, hint }: { children: ReactNode; hint?: string }) {
+  const { styles } = useThemedStyles(createStyles);
   return (
     <View style={styles.sectionTitleRow}>
       <Text style={styles.sectionTitle}>{children}</Text>
@@ -65,6 +68,7 @@ export function Pill({
   label: string;
   tone?: "neutral" | "accent" | "warn" | "danger" | "info";
 }) {
+  const { styles } = useThemedStyles(createStyles);
   const toneStyle =
     tone === "accent"
       ? styles.pillAccent
@@ -106,6 +110,7 @@ export function PrimaryButton({
   disabled?: boolean;
   tone?: "accent" | "danger" | "neutral";
 }) {
+  const { colors, styles } = useThemedStyles(createStyles);
   const inactive = busy || disabled;
   const background =
     tone === "danger" ? colors.danger : tone === "neutral" ? colors.cardAlt : colors.accent;
@@ -144,6 +149,7 @@ export function GhostButton({
   disabled?: boolean;
   danger?: boolean;
 }) {
+  const { styles } = useThemedStyles(createStyles);
   return (
     <Pressable
       accessibilityRole="button"
@@ -165,6 +171,7 @@ export function Field({
   hint,
   ...inputProps
 }: TextInputProps & { label: string; hint?: string }) {
+  const { colors, styles } = useThemedStyles(createStyles);
   return (
     <View style={styles.field}>
       <Text style={styles.fieldLabel}>{label}</Text>
@@ -179,6 +186,7 @@ export function Field({
 }
 
 export function KeyValue({ label, value }: { label: string; value: string }) {
+  const { styles } = useThemedStyles(createStyles);
   return (
     <View style={styles.kvRow}>
       <Text style={styles.kvLabel}>{label}</Text>
@@ -190,6 +198,7 @@ export function KeyValue({ label, value }: { label: string; value: string }) {
 }
 
 export function EmptyState({ title, body }: { title: string; body: string }) {
+  const { styles } = useThemedStyles(createStyles);
   return (
     <View style={styles.empty}>
       <Text style={styles.emptyTitle}>{title}</Text>
@@ -198,93 +207,94 @@ export function EmptyState({ title, body }: { title: string; body: string }) {
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
-  flex: { flex: 1 },
-  content: { padding: spacing.xl, paddingBottom: spacing.xxl, gap: spacing.lg },
-  card: {
-    backgroundColor: colors.card,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.lg,
-    gap: spacing.md,
-  },
-  sectionTitleRow: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    justifyContent: "space-between",
-  },
-  sectionTitle: { color: colors.text, fontSize: 16, fontWeight: "600" },
-  sectionHint: { color: colors.faint, fontSize: 12 },
-  pill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    alignSelf: "flex-start",
-  },
-  pillText: { fontSize: 11, fontWeight: "700", letterSpacing: 0.4, textTransform: "uppercase" },
-  pillNeutral: { backgroundColor: colors.cardAlt },
-  pillNeutralText: { color: colors.muted },
-  pillAccent: { backgroundColor: colors.accentSoft },
-  pillAccentText: { color: colors.accent },
-  pillWarn: { backgroundColor: colors.warnSoft },
-  pillWarnText: { color: colors.warn },
-  pillDanger: { backgroundColor: colors.dangerSoft },
-  pillDangerText: { color: colors.danger },
-  pillInfo: { backgroundColor: "#082f49" },
-  pillInfoText: { color: colors.info },
-  button: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    borderRadius: radius.md,
-    paddingVertical: 14,
-    paddingHorizontal: spacing.lg,
-  },
-  buttonText: { fontSize: 15, fontWeight: "700" },
-  ghost: {
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingVertical: 12,
-    paddingHorizontal: spacing.lg,
-  },
-  ghostDanger: { borderColor: "#4c1d2b" },
-  ghostText: { color: colors.text, fontSize: 14, fontWeight: "600" },
-  ghostDangerText: { color: colors.danger },
-  field: { gap: 6 },
-  fieldLabel: {
-    color: colors.muted,
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.6,
-    textTransform: "uppercase",
-  },
-  input: {
-    backgroundColor: colors.bg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
-    color: colors.text,
-    fontSize: 15,
-  },
-  fieldHint: { color: colors.faint, fontSize: 12 },
-  kvRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: spacing.md,
-    paddingVertical: 6,
-  },
-  kvLabel: { color: colors.muted, fontSize: 13 },
-  kvValue: { color: colors.text, fontSize: 13, flexShrink: 1, textAlign: "right" },
-  empty: { alignItems: "center", paddingVertical: spacing.xl, gap: 6 },
-  emptyTitle: { color: colors.text, fontSize: 15, fontWeight: "600" },
-  emptyBody: { color: colors.faint, fontSize: 13, textAlign: "center", maxWidth: 320 },
-});
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    safe: { flex: 1, backgroundColor: colors.bg },
+    flex: { flex: 1 },
+    content: { padding: spacing.xl, paddingBottom: spacing.xxl, gap: spacing.lg },
+    card: {
+      backgroundColor: colors.card,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: spacing.lg,
+      gap: spacing.md,
+    },
+    sectionTitleRow: {
+      flexDirection: "row",
+      alignItems: "baseline",
+      justifyContent: "space-between",
+    },
+    sectionTitle: { color: colors.text, fontSize: 16, fontWeight: "600" },
+    sectionHint: { color: colors.faint, fontSize: 12 },
+    pill: {
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radius.pill,
+      alignSelf: "flex-start",
+    },
+    pillText: { fontSize: 11, fontWeight: "700", letterSpacing: 0.4, textTransform: "uppercase" },
+    pillNeutral: { backgroundColor: colors.cardAlt },
+    pillNeutralText: { color: colors.muted },
+    pillAccent: { backgroundColor: colors.accentSoft },
+    pillAccentText: { color: colors.accent },
+    pillWarn: { backgroundColor: colors.warnSoft },
+    pillWarnText: { color: colors.warn },
+    pillDanger: { backgroundColor: colors.dangerSoft },
+    pillDangerText: { color: colors.danger },
+    pillInfo: { backgroundColor: colors.infoSoft },
+    pillInfoText: { color: colors.infoText },
+    button: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: spacing.sm,
+      borderRadius: radius.md,
+      paddingVertical: 14,
+      paddingHorizontal: spacing.lg,
+    },
+    buttonText: { fontSize: 15, fontWeight: "700" },
+    ghost: {
+      alignItems: "center",
+      justifyContent: "center",
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingVertical: 12,
+      paddingHorizontal: spacing.lg,
+    },
+    ghostDanger: { borderColor: colors.ghostDangerBorder },
+    ghostText: { color: colors.text, fontSize: 14, fontWeight: "600" },
+    ghostDangerText: { color: colors.danger },
+    field: { gap: 6 },
+    fieldLabel: {
+      color: colors.muted,
+      fontSize: 11,
+      fontWeight: "700",
+      letterSpacing: 0.6,
+      textTransform: "uppercase",
+    },
+    input: {
+      backgroundColor: colors.bg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radius.md,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 12,
+      color: colors.text,
+      fontSize: 15,
+    },
+    fieldHint: { color: colors.faint, fontSize: 12 },
+    kvRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: spacing.md,
+      paddingVertical: 6,
+    },
+    kvLabel: { color: colors.muted, fontSize: 13 },
+    kvValue: { color: colors.text, fontSize: 13, flexShrink: 1, textAlign: "right" },
+    empty: { alignItems: "center", paddingVertical: spacing.xl, gap: 6 },
+    emptyTitle: { color: colors.text, fontSize: 15, fontWeight: "600" },
+    emptyBody: { color: colors.faint, fontSize: 13, textAlign: "center", maxWidth: 320 },
+  });

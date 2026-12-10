@@ -4,7 +4,7 @@ import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from "react-na
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Card, Field, GhostButton, PrimaryButton } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
-import { colors, spacing } from "@/theme";
+import { spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
 /**
  * First run for a newly hired employee.
@@ -16,6 +16,7 @@ import { colors, spacing } from "@/theme";
  */
 export default function ActivateScreen() {
   const { activate } = useAuth();
+  const { styles } = useThemedStyles(createStyles);
 
   const [email, setEmail] = useState("");
   const [inviteCode, setInviteCode] = useState("");
@@ -131,22 +132,23 @@ export default function ActivateScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
-  flex: { flex: 1 },
-  body: {
-    flex: 1,
-    justifyContent: "center",
-    paddingHorizontal: spacing.xl,
-    gap: spacing.xl,
-    maxWidth: 480,
-    width: "100%",
-    alignSelf: "center",
-  },
-  brand: { alignItems: "center", gap: spacing.sm },
-  title: { color: colors.text, fontSize: 24, fontWeight: "700", letterSpacing: -0.4 },
-  subtitle: { color: colors.muted, fontSize: 14, textAlign: "center", lineHeight: 20 },
-  card: { gap: spacing.md },
-  error: { color: colors.danger, fontSize: 13 },
-  footnote: { color: colors.faint, fontSize: 11, textAlign: "center", lineHeight: 16 },
-});
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    safe: { flex: 1, backgroundColor: colors.bg },
+    flex: { flex: 1 },
+    body: {
+      flex: 1,
+      justifyContent: "center",
+      paddingHorizontal: spacing.xl,
+      gap: spacing.xl,
+      maxWidth: 480,
+      width: "100%",
+      alignSelf: "center",
+    },
+    brand: { alignItems: "center", gap: spacing.sm },
+    title: { color: colors.text, fontSize: 24, fontWeight: "700", letterSpacing: -0.4 },
+    subtitle: { color: colors.muted, fontSize: 14, textAlign: "center", lineHeight: 20 },
+    card: { gap: spacing.md },
+    error: { color: colors.danger, fontSize: 13 },
+    footnote: { color: colors.faint, fontSize: 11, textAlign: "center", lineHeight: 16 },
+  });

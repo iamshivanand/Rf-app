@@ -3,11 +3,12 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/lib/auth";
 import { BiometricCancelledError } from "@/lib/biometrics";
-import { colors, spacing } from "@/theme";
+import { spacing, type ThemeColors, useThemedStyles } from "@/theme";
 import { GhostButton, PrimaryButton } from "./ui";
 
 export function LockScreen() {
   const { unlock, signOut, me } = useAuth();
+  const { colors, styles } = useThemedStyles(createStyles);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,30 +61,31 @@ export function LockScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
-  body: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: spacing.xxl,
-    gap: spacing.xl,
-  },
-  badge: {
-    width: 72,
-    height: 72,
-    borderRadius: 24,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: "#0f4a3a",
-  },
-  badgeGlyph: { color: colors.accent, fontSize: 30 },
-  copy: { alignItems: "center", gap: spacing.sm },
-  title: { color: colors.text, fontSize: 22, fontWeight: "700" },
-  subtitle: { color: colors.muted, fontSize: 14, textAlign: "center" },
-  error: { color: colors.danger, fontSize: 13, textAlign: "center" },
-  actions: { width: "100%", maxWidth: 340, gap: spacing.md },
-  footnote: { color: colors.faint, fontSize: 11, textAlign: "center", maxWidth: 300 },
-});
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    safe: { flex: 1, backgroundColor: colors.bg },
+    body: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: spacing.xxl,
+      gap: spacing.xl,
+    },
+    badge: {
+      width: 72,
+      height: 72,
+      borderRadius: 24,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.accentSoft,
+      borderWidth: 1,
+      borderColor: colors.successBorder,
+    },
+    badgeGlyph: { color: colors.accent, fontSize: 30 },
+    copy: { alignItems: "center", gap: spacing.sm },
+    title: { color: colors.text, fontSize: 22, fontWeight: "700" },
+    subtitle: { color: colors.muted, fontSize: 14, textAlign: "center" },
+    error: { color: colors.danger, fontSize: 13, textAlign: "center" },
+    actions: { width: "100%", maxWidth: 340, gap: spacing.md },
+    footnote: { color: colors.faint, fontSize: 11, textAlign: "center", maxWidth: 300 },
+  });

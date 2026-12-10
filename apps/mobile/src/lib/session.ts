@@ -3,6 +3,7 @@ import * as SecureStore from "expo-secure-store";
 const SESSION_KEY = "rf.session.v1";
 const DEVICE_KEY = "rf.deviceId.v1";
 const SOFTWARE_KEY = "rf.softwareKey.v1";
+const THEME_KEY = "rf.theme.v1";
 
 export interface StoredSession {
   accessToken: string;
@@ -51,4 +52,18 @@ export const softwareKeyStore = {
   read: () => readJson<SoftwareKeyMaterial>(SOFTWARE_KEY),
   write: (material: SoftwareKeyMaterial) => writeJson(SOFTWARE_KEY, material),
   clear: () => SecureStore.deleteItemAsync(SOFTWARE_KEY),
+};
+
+/** The chosen appearance is a preference, not a secret, but SecureStore is
+ * already available and needs no extra native dependency. */
+export const themeStore = {
+  read: async (): Promise<"dark" | "light" | null> => {
+    try {
+      const raw = await SecureStore.getItemAsync(THEME_KEY);
+      return raw === "light" || raw === "dark" ? raw : null;
+    } catch {
+      return null;
+    }
+  },
+  write: (mode: "dark" | "light") => SecureStore.setItemAsync(THEME_KEY, mode),
 };

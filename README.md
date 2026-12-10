@@ -177,16 +177,16 @@ is rejected by the service even for a super admin.
 biometrics, devices or attendance are touched) and verifies each login against the running API.
 Every account uses the password `ChangeMe123!` in tenant `demo`:
 
-| Role               | Email                  | Code     | Stored roles                     |
-| ------------------ | ---------------------- | -------- | -------------------------------- |
-| Super admin        | `admin@demo.local`     | `EMP001` | employee, manager, super_admin   |
-| Manager            | `manager@demo.local`   | `EMP002` | employee, manager                |
-| Employee           | `employee@demo.local`  | `EMP003` | employee                         |
-| HR executive       | `hrexec@demo.local`    | `EMP004` | employee, hr_exec                |
-| HR admin           | `hr@demo.local`        | `EMP005` | employee, hr_admin               |
-| Regional director  | `director@demo.local`  | `EMP006` | regional_director                |
-| Payroll            | `payroll@demo.local`   | `EMP007` | payroll                          |
-| Auditor            | `auditor@demo.local`   | `EMP008` | auditor                          |
+| Role              | Email                 | Code     | Stored roles                   |
+| ----------------- | --------------------- | -------- | ------------------------------ |
+| Super admin       | `admin@demo.local`    | `EMP001` | employee, manager, super_admin |
+| Manager           | `manager@demo.local`  | `EMP002` | employee, manager              |
+| Employee          | `employee@demo.local` | `EMP003` | employee                       |
+| HR executive      | `hrexec@demo.local`   | `EMP004` | employee, hr_exec              |
+| HR admin          | `hr@demo.local`       | `EMP005` | employee, hr_admin             |
+| Regional director | `director@demo.local` | `EMP006` | regional_director              |
+| Payroll           | `payroll@demo.local`  | `EMP007` | payroll                        |
+| Auditor           | `auditor@demo.local`  | `EMP008` | auditor                        |
 
 #### Onboarding a new employee
 
@@ -225,7 +225,8 @@ role allows it) the pending-approval queue with Approve/Reject controls. Employe
 portal at AAL1 with a written reason, or from the mobile app with the AAL2 proof. HR decides leave
 from the portal with a mandatory note; cancelling stays mobile-only because it needs the AAL2
 proof. Payroll opens a month, previews live figures, locks the snapshot with a reason and downloads
-the CSV.
+the CSV. The portal defaults to dark and offers an optional light theme from the header toggle; the
+choice is remembered in the browser.
 
 ### 4. Mobile
 
@@ -240,6 +241,8 @@ pnpm --filter @rfapp/mobile android   # needs Android SDK; compiles RFSecurity
   Android Keystore and every signature needs a fresh fingerprint.
 - The API URL is derived from Expo's dev host automatically. Override with
   `EXPO_PUBLIC_API_URL` (see `apps/mobile/.env.example`).
+- Appearance: dark by default, with an optional light theme on the sign-in screen and in Profile;
+  the choice is stored on the device.
 
 ---
 

@@ -4,7 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { EmptyState, Pill } from "@/components/ui";
 import { type AttendanceEvent, api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { colors, radius, spacing } from "@/theme";
+import { radius, spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
 function formatDateTime(value: string): string {
   return new Date(value).toLocaleString([], {
@@ -24,6 +24,7 @@ function toneFor(type: string): "accent" | "info" | "warn" | "neutral" {
 
 export default function HistoryScreen() {
   const auth = useAuth();
+  const { colors, styles } = useThemedStyles(createStyles);
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,26 +106,27 @@ export default function HistoryScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: spacing.xl, paddingBottom: spacing.xxl, gap: spacing.sm },
-  header: { gap: spacing.sm, marginBottom: spacing.md },
-  title: { color: colors.text, fontSize: 24, fontWeight: "700", letterSpacing: -0.4 },
-  subtitle: { color: colors.muted, fontSize: 12, lineHeight: 17 },
-  error: { color: colors.danger, fontSize: 12 },
-  row: {
-    backgroundColor: colors.card,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
-    gap: spacing.sm,
-  },
-  rowTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  rowBottom: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  time: { color: colors.text, fontSize: 13, fontWeight: "600" },
-  meta: { color: colors.faint, fontSize: 11 },
-  manualReason: { color: colors.muted, fontSize: 12, lineHeight: 17 },
-  hash: { color: colors.faint, fontSize: 10, fontFamily: "monospace" },
-  separator: { height: spacing.sm },
-});
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    safe: { flex: 1, backgroundColor: colors.bg },
+    content: { padding: spacing.xl, paddingBottom: spacing.xxl, gap: spacing.sm },
+    header: { gap: spacing.sm, marginBottom: spacing.md },
+    title: { color: colors.text, fontSize: 24, fontWeight: "700", letterSpacing: -0.4 },
+    subtitle: { color: colors.muted, fontSize: 12, lineHeight: 17 },
+    error: { color: colors.danger, fontSize: 12 },
+    row: {
+      backgroundColor: colors.card,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: spacing.md,
+      gap: spacing.sm,
+    },
+    rowTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+    rowBottom: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+    time: { color: colors.text, fontSize: 13, fontWeight: "600" },
+    meta: { color: colors.faint, fontSize: 11 },
+    manualReason: { color: colors.muted, fontSize: 12, lineHeight: 17 },
+    hash: { color: colors.faint, fontSize: 10, fontFamily: "monospace" },
+    separator: { height: spacing.sm },
+  });

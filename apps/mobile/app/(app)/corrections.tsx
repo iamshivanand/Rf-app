@@ -20,7 +20,7 @@ import {
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { runStepUp, STEP_UP_LABELS, type StepUpStage } from "@/lib/stepup";
-import { colors, radius, spacing } from "@/theme";
+import { radius, spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
 const APPROVER_ROLES = new Set(["manager", "hr_exec", "hr_admin", "super_admin"]);
 
@@ -55,6 +55,7 @@ function formatWindow(request: RegularisationView): string {
 
 export default function CorrectionsScreen() {
   const auth = useAuth();
+  const { colors, styles } = useThemedStyles(createStyles);
   const roles = auth.me?.roles ?? [];
   const canApprove = roles.some((role) => APPROVER_ROLES.has(role));
 
@@ -354,48 +355,49 @@ export default function CorrectionsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  header: { gap: spacing.xs },
-  title: { color: colors.text, fontSize: 24, fontWeight: "700", letterSpacing: -0.4 },
-  subtitle: { color: colors.muted, fontSize: 12, lineHeight: 17 },
-  muted: { color: colors.faint, fontSize: 12, lineHeight: 17 },
-  hint: { color: colors.faint, fontSize: 11, lineHeight: 16 },
-  row: { flexDirection: "row", gap: spacing.sm },
-  field: { flex: 1, gap: 6 },
-  label: {
-    color: colors.muted,
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.6,
-    textTransform: "uppercase",
-  },
-  input: {
-    backgroundColor: colors.bg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
-    color: colors.text,
-    fontSize: 15,
-  },
-  reasonInput: { minHeight: 72, textAlignVertical: "top" },
-  stageRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  stageText: { color: colors.text, fontSize: 13, flex: 1 },
-  errorCard: { borderColor: "#4c1d2b", backgroundColor: colors.dangerSoft },
-  errorTitle: { color: colors.danger, fontSize: 14, fontWeight: "700" },
-  errorBody: { color: "#fda4af", fontSize: 13, lineHeight: 18 },
-  notice: { color: colors.accent, fontSize: 13 },
-  requestRow: {
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    paddingTop: spacing.md,
-    gap: 6,
-  },
-  requestTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  requestDate: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },
-  requestMeta: { color: colors.muted, fontSize: 12 },
-  requestReason: { color: colors.faint, fontSize: 12, lineHeight: 17 },
-  decisionRow: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.xs },
-  decisionButton: { flex: 1 },
-});
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    header: { gap: spacing.xs },
+    title: { color: colors.text, fontSize: 24, fontWeight: "700", letterSpacing: -0.4 },
+    subtitle: { color: colors.muted, fontSize: 12, lineHeight: 17 },
+    muted: { color: colors.faint, fontSize: 12, lineHeight: 17 },
+    hint: { color: colors.faint, fontSize: 11, lineHeight: 16 },
+    row: { flexDirection: "row", gap: spacing.sm },
+    field: { flex: 1, gap: 6 },
+    label: {
+      color: colors.muted,
+      fontSize: 11,
+      fontWeight: "700",
+      letterSpacing: 0.6,
+      textTransform: "uppercase",
+    },
+    input: {
+      backgroundColor: colors.bg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radius.md,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 12,
+      color: colors.text,
+      fontSize: 15,
+    },
+    reasonInput: { minHeight: 72, textAlignVertical: "top" },
+    stageRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+    stageText: { color: colors.text, fontSize: 13, flex: 1 },
+    errorCard: { borderColor: colors.errorBorder, backgroundColor: colors.dangerSoft },
+    errorTitle: { color: colors.danger, fontSize: 14, fontWeight: "700" },
+    errorBody: { color: colors.dangerText, fontSize: 13, lineHeight: 18 },
+    notice: { color: colors.accent, fontSize: 13 },
+    requestRow: {
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      paddingTop: spacing.md,
+      gap: 6,
+    },
+    requestTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+    requestDate: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },
+    requestMeta: { color: colors.muted, fontSize: 12 },
+    requestReason: { color: colors.faint, fontSize: 12, lineHeight: 17 },
+    decisionRow: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.xs },
+    decisionButton: { flex: 1 },
+  });

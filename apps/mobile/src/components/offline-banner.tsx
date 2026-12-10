@@ -1,7 +1,7 @@
 import { StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsOffline } from "@/lib/network";
-import { colors, spacing } from "@/theme";
+import { spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
 /**
  * Persistent, non-dismissible signal that the app cannot work offline.
@@ -12,6 +12,7 @@ import { colors, spacing } from "@/theme";
  */
 export function OfflineBanner() {
   const offline = useIsOffline();
+  const { styles } = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   if (!offline) return null;
 
@@ -28,23 +29,24 @@ export function OfflineBanner() {
   );
 }
 
-const styles = StyleSheet.create({
-  banner: {
-    backgroundColor: colors.warnSoft,
-    borderBottomColor: colors.warn,
-    borderBottomWidth: 1,
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.sm,
-    gap: 2,
-  },
-  title: {
-    color: colors.warn,
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  body: {
-    color: "#fde68a",
-    fontSize: 12,
-    lineHeight: 16,
-  },
-});
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    banner: {
+      backgroundColor: colors.warnSoft,
+      borderBottomColor: colors.warn,
+      borderBottomWidth: 1,
+      paddingHorizontal: spacing.lg,
+      paddingBottom: spacing.sm,
+      gap: 2,
+    },
+    title: {
+      color: colors.warn,
+      fontSize: 13,
+      fontWeight: "700",
+    },
+    body: {
+      color: colors.warnText,
+      fontSize: 12,
+      lineHeight: 16,
+    },
+  });

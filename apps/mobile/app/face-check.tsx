@@ -14,7 +14,7 @@ import {
   hasPendingFaceProof,
 } from "@/lib/face";
 import { FACE_TEST_IMAGE_BASE64, FACE_TEST_MODE } from "@/lib/face-test";
-import { colors, radius, spacing } from "@/theme";
+import { radius, spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
 /**
  * Face check modal.
@@ -25,6 +25,7 @@ import { colors, radius, spacing } from "@/theme";
  * without the compiled native module (Expo Go / protocol demos).
  */
 export default function FaceCheckScreen() {
+  const { colors, styles } = useThemedStyles(createStyles);
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView | null>(null);
   const [capturing, setCapturing] = useState(false);
@@ -206,59 +207,60 @@ export default function FaceCheckScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg, padding: spacing.xl, gap: spacing.lg },
-  centered: { flex: 1, alignItems: "center", justifyContent: "center", gap: spacing.md },
-  header: { gap: spacing.xs },
-  title: { color: colors.text, fontSize: 22, fontWeight: "700" },
-  body: { color: colors.muted, fontSize: 13, lineHeight: 18 },
-  cameraWrap: {
-    flex: 1,
-    borderRadius: radius.lg,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-  },
-  camera: { flex: 1 },
-  cameraFallback: {
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.md,
-    padding: spacing.xl,
-  },
-  fallbackTitle: { color: colors.text, fontSize: 15, fontWeight: "600" },
-  fallbackBody: { color: colors.faint, fontSize: 12, textAlign: "center", lineHeight: 17 },
-  oval: {
-    position: "absolute",
-    top: "18%",
-    bottom: "18%",
-    left: "18%",
-    right: "18%",
-    borderRadius: 999,
-    borderWidth: 2,
-    borderColor: "rgba(16,185,129,0.7)",
-  },
-  actions: { gap: spacing.sm },
-  primary: {
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.accent,
-    borderRadius: radius.md,
-    paddingVertical: 14,
-  },
-  primaryBusy: { opacity: 0.7 },
-  primaryText: { color: colors.accentText, fontSize: 15, fontWeight: "700" },
-  secondary: {
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    paddingVertical: 12,
-    paddingHorizontal: spacing.lg,
-  },
-  secondaryText: { color: colors.text, fontSize: 14, fontWeight: "600" },
-  cancel: { alignItems: "center", paddingVertical: 10 },
-  cancelText: { color: colors.faint, fontSize: 13 },
-  error: { color: colors.danger, fontSize: 12 },
-});
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    safe: { flex: 1, backgroundColor: colors.bg, padding: spacing.xl, gap: spacing.lg },
+    centered: { flex: 1, alignItems: "center", justifyContent: "center", gap: spacing.md },
+    header: { gap: spacing.xs },
+    title: { color: colors.text, fontSize: 22, fontWeight: "700" },
+    body: { color: colors.muted, fontSize: 13, lineHeight: 18 },
+    cameraWrap: {
+      flex: 1,
+      borderRadius: radius.lg,
+      overflow: "hidden",
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surface,
+    },
+    camera: { flex: 1 },
+    cameraFallback: {
+      alignItems: "center",
+      justifyContent: "center",
+      gap: spacing.md,
+      padding: spacing.xl,
+    },
+    fallbackTitle: { color: colors.text, fontSize: 15, fontWeight: "600" },
+    fallbackBody: { color: colors.faint, fontSize: 12, textAlign: "center", lineHeight: 17 },
+    oval: {
+      position: "absolute",
+      top: "18%",
+      bottom: "18%",
+      left: "18%",
+      right: "18%",
+      borderRadius: 999,
+      borderWidth: 2,
+      borderColor: "rgba(16,185,129,0.7)",
+    },
+    actions: { gap: spacing.sm },
+    primary: {
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.accent,
+      borderRadius: radius.md,
+      paddingVertical: 14,
+    },
+    primaryBusy: { opacity: 0.7 },
+    primaryText: { color: colors.accentText, fontSize: 15, fontWeight: "700" },
+    secondary: {
+      alignItems: "center",
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radius.md,
+      paddingVertical: 12,
+      paddingHorizontal: spacing.lg,
+    },
+    secondaryText: { color: colors.text, fontSize: 14, fontWeight: "600" },
+    cancel: { alignItems: "center", paddingVertical: 10 },
+    cancelText: { color: colors.faint, fontSize: 13 },
+    error: { color: colors.danger, fontSize: 12 },
+  });

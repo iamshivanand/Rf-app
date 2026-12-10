@@ -17,7 +17,7 @@ import { type AttendanceEvent, api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { DEMO_MODE } from "@/lib/config";
 import { runStepUp, STEP_UP_LABELS, type StepUpStage } from "@/lib/stepup";
-import { colors, radius, spacing } from "@/theme";
+import { radius, spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
 const STAGE_ORDER: StepUpStage[] = [
   "challenge",
@@ -47,6 +47,7 @@ function nextPunchType(events: AttendanceEvent[]): "IN" | "OUT" {
 
 export default function PunchScreen() {
   const auth = useAuth();
+  const { colors, styles } = useThemedStyles(createStyles);
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [stage, setStage] = useState<StepUpStage | null>(null);
@@ -326,48 +327,49 @@ export default function PunchScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    gap: spacing.md,
-  },
-  headerCopy: { flex: 1, gap: 2 },
-  greeting: { color: colors.muted, fontSize: 13, fontWeight: "600" },
-  name: { color: colors.text, fontSize: 24, fontWeight: "700", letterSpacing: -0.4 },
-  subtitle: { color: colors.faint, fontSize: 12 },
-  statusCard: { gap: spacing.md },
-  statusHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  statusLabel: {
-    color: colors.muted,
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.8,
-    textTransform: "uppercase",
-  },
-  statusValue: { color: colors.text, fontSize: 34, fontWeight: "700", letterSpacing: -1 },
-  statusHint: { color: colors.faint, fontSize: 12, lineHeight: 17 },
-  stageRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  stageDot: { color: colors.faint, fontSize: 13, width: 16, textAlign: "center" },
-  stageDone: { color: colors.accent },
-  stageActive: { color: colors.accent },
-  stageText: { color: colors.faint, fontSize: 13, flex: 1 },
-  stageTextDone: { color: colors.muted },
-  stageTextActive: { color: colors.text, fontWeight: "600" },
-  errorCard: { borderColor: "#4c1d2b", backgroundColor: colors.dangerSoft },
-  errorTitle: { color: colors.danger, fontSize: 14, fontWeight: "700" },
-  errorBody: { color: "#fda4af", fontSize: 13, lineHeight: 18 },
-  successCard: { borderColor: "#0f4a3a", backgroundColor: colors.accentSoft },
-  successHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  successTitle: { color: colors.accent, fontSize: 15, fontWeight: "700" },
-  successHint: { color: "#6ee7b7", fontSize: 11, lineHeight: 16 },
-  warnCard: { borderColor: "#4a3410", backgroundColor: colors.warnSoft },
-  warnTitle: { color: colors.warn, fontSize: 14, fontWeight: "700" },
-  warnBody: { color: "#fcd34d", fontSize: 12, lineHeight: 17 },
-  demoCard: { borderColor: "#4a3410", backgroundColor: colors.warnSoft },
-  demoTitle: { color: colors.warn, fontSize: 13, fontWeight: "700" },
-  demoBody: { color: "#fcd34d", fontSize: 11, lineHeight: 16 },
-  explain: { color: colors.muted, fontSize: 12, lineHeight: 18 },
-  badge: { borderRadius: radius.sm },
-});
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    header: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      justifyContent: "space-between",
+      gap: spacing.md,
+    },
+    headerCopy: { flex: 1, gap: 2 },
+    greeting: { color: colors.muted, fontSize: 13, fontWeight: "600" },
+    name: { color: colors.text, fontSize: 24, fontWeight: "700", letterSpacing: -0.4 },
+    subtitle: { color: colors.faint, fontSize: 12 },
+    statusCard: { gap: spacing.md },
+    statusHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+    statusLabel: {
+      color: colors.muted,
+      fontSize: 11,
+      fontWeight: "700",
+      letterSpacing: 0.8,
+      textTransform: "uppercase",
+    },
+    statusValue: { color: colors.text, fontSize: 34, fontWeight: "700", letterSpacing: -1 },
+    statusHint: { color: colors.faint, fontSize: 12, lineHeight: 17 },
+    stageRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+    stageDot: { color: colors.faint, fontSize: 13, width: 16, textAlign: "center" },
+    stageDone: { color: colors.accent },
+    stageActive: { color: colors.accent },
+    stageText: { color: colors.faint, fontSize: 13, flex: 1 },
+    stageTextDone: { color: colors.muted },
+    stageTextActive: { color: colors.text, fontWeight: "600" },
+    errorCard: { borderColor: colors.errorBorder, backgroundColor: colors.dangerSoft },
+    errorTitle: { color: colors.danger, fontSize: 14, fontWeight: "700" },
+    errorBody: { color: colors.dangerText, fontSize: 13, lineHeight: 18 },
+    successCard: { borderColor: colors.successBorder, backgroundColor: colors.successSoft },
+    successHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+    successTitle: { color: colors.accent, fontSize: 15, fontWeight: "700" },
+    successHint: { color: colors.successText, fontSize: 11, lineHeight: 16 },
+    warnCard: { borderColor: colors.warnBorder, backgroundColor: colors.warnSoft },
+    warnTitle: { color: colors.warn, fontSize: 14, fontWeight: "700" },
+    warnBody: { color: colors.warnText, fontSize: 12, lineHeight: 17 },
+    demoCard: { borderColor: colors.warnBorder, backgroundColor: colors.warnSoft },
+    demoTitle: { color: colors.warn, fontSize: 13, fontWeight: "700" },
+    demoBody: { color: colors.warnText, fontSize: 11, lineHeight: 16 },
+    explain: { color: colors.muted, fontSize: 12, lineHeight: 18 },
+    badge: { borderRadius: radius.sm },
+  });

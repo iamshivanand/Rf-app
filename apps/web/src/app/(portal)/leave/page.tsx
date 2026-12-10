@@ -144,7 +144,7 @@ export default async function LeavePage() {
                 >
                   <p className="text-sm font-medium text-slate-200">{balance.name}</p>
                   <p className="mt-2 text-2xl font-semibold">
-                    {hasQuota ? balance.availableDays : "â€”"}
+                    {hasQuota ? balance.availableDays : "—"}
                     {hasQuota ? (
                       <span className="ml-1 text-sm font-normal text-slate-500">
                         / {balance.entitledDays} days
