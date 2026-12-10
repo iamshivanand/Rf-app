@@ -1,0 +1,5 @@
+ALTER TABLE "leave_requests" ALTER COLUMN "payload_hash" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "leave_requests" ALTER COLUMN "action_token_jti" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "leave_requests" ADD COLUMN "channel" text DEFAULT 'step_up' NOT NULL;--> statement-breakpoint
+ALTER TABLE "leave_requests" ADD CONSTRAINT "leave_requests_channel_valid" CHECK ("leave_requests"."channel" in ('step_up', 'portal'));--> statement-breakpoint
+ALTER TABLE "leave_requests" ADD CONSTRAINT "leave_requests_channel_evidence" CHECK (("leave_requests"."channel" = 'step_up' and "leave_requests"."payload_hash" is not null and "leave_requests"."action_token_jti" is not null) or ("leave_requests"."channel" = 'portal' and "leave_requests"."payload_hash" is null and "leave_requests"."action_token_jti" is null));

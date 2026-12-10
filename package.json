@@ -1,0 +1,31 @@
+{
+  "name": "rfapp",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "typecheck": "turbo run typecheck",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "check:di": "node scripts/check-di-imports.mjs",
+    "test": "turbo run test",
+    "db:generate": "pnpm --filter @rfapp/api db:generate",
+    "db:migrate": "pnpm --filter @rfapp/api db:migrate",
+    "db:seed": "pnpm --filter @rfapp/api db:seed",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down",
+    "docker:reset": "docker compose down -v"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.2.0",
+    "@types/node": "^24.0.0",
+    "turbo": "^2.5.0",
+    "typescript": "^5.9.0"
+  }
+}

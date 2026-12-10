@@ -1,0 +1,89 @@
+import { useState } from "react";
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { useAuth } from "@/lib/auth";
+import { BiometricCancelledError } from "@/lib/biometrics";
+import { colors, spacing } from "@/theme";
+import { GhostButton, PrimaryButton } from "./ui";
+
+export function LockScreen() {
+  const { unlock, signOut, me } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function onUnlock() {
+    setBusy(true);
+    setError(null);
+    try {
+      await unlock();
+    } catch (caught) {
+      if (!(caught instanceof BiometricCancelledError)) {
+        setError(caught instanceof Error ? caught.message : "Could not unlock.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <View style={styles.body}>
+        <View style={styles.badge}>
+          <Text style={styles.badgeGlyph}>◉</Text>
+        </View>
+
+        <View style={styles.copy}>
+          <Text style={styles.title}>RFApp is locked</Text>
+          <Text style={styles.subtitle}>
+            {me?.employee?.fullName
+              ? `Welcome back, ${me.employee.fullName}.`
+              : "Confirm your fingerprint to continue."}
+          </Text>
+        </View>
+
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+
+        <View style={styles.actions}>
+          {busy ? (
+            <ActivityIndicator color={colors.accent} />
+          ) : (
+            <PrimaryButton label="Unlock with fingerprint" onPress={onUnlock} />
+          )}
+          <GhostButton label="Sign out instead" onPress={() => void signOut()} />
+        </View>
+
+        <Text style={styles.footnote}>
+          Your session token is only released after the device biometric succeeds.
+        </Text>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: colors.bg },
+  body: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: spacing.xxl,
+    gap: spacing.xl,
+  },
+  badge: {
+    width: 72,
+    height: 72,
+    borderRadius: 24,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: "#0f4a3a",
+  },
+  badgeGlyph: { color: colors.accent, fontSize: 30 },
+  copy: { alignItems: "center", gap: spacing.sm },
+  title: { color: colors.text, fontSize: 22, fontWeight: "700" },
+  subtitle: { color: colors.muted, fontSize: 14, textAlign: "center" },
+  error: { color: colors.danger, fontSize: 13, textAlign: "center" },
+  actions: { width: "100%", maxWidth: 340, gap: spacing.md },
+  footnote: { color: colors.faint, fontSize: 11, textAlign: "center", maxWidth: 300 },
+});
