@@ -12,6 +12,7 @@
     "db:seed": "tsx src/db/seed.ts",
     "smoke": "tsx scripts/smoke.ts",
     "feature-tests": "tsx scripts/feature-tests.ts",
+    "demo:users": "tsx scripts/demo-users.ts",
     "test": "vitest run"
   },
   "dependencies": {

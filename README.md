@@ -171,6 +171,23 @@ pnpm --filter @rfapp/api start        # http://localhost:4100/api
 `EMP001` reports to `EMP002` so the approval workflow is exercisable end to end; self-approval
 is rejected by the service even for a super admin.
 
+### Demo role accounts
+
+`pnpm --filter @rfapp/api demo:users` idempotently provisions one account per role (no
+biometrics, devices or attendance are touched) and verifies each login against the running API.
+Every account uses the password `ChangeMe123!` in tenant `demo`:
+
+| Role               | Email                  | Code     | Stored roles                     |
+| ------------------ | ---------------------- | -------- | -------------------------------- |
+| Super admin        | `admin@demo.local`     | `EMP001` | employee, manager, super_admin   |
+| Manager            | `manager@demo.local`   | `EMP002` | employee, manager                |
+| Employee           | `employee@demo.local`  | `EMP003` | employee                         |
+| HR executive       | `hrexec@demo.local`    | `EMP004` | employee, hr_exec                |
+| HR admin           | `hr@demo.local`        | `EMP005` | employee, hr_admin               |
+| Regional director  | `director@demo.local`  | `EMP006` | regional_director                |
+| Payroll            | `payroll@demo.local`   | `EMP007` | payroll                          |
+| Auditor            | `auditor@demo.local`   | `EMP008` | auditor                          |
+
 #### Onboarding a new employee
 
 HR never sets a password, registers a device or captures a face. The flow is:
