@@ -97,9 +97,11 @@ export default async function TeamPage() {
     .map(({ id, fullName, employeeCode }) => ({ id, fullName, employeeCode }));
 
   const people = new Set(events.map((event) => event.employeeId)).size;
-  const inside = events.filter((event) => event.inGeofence).length;
+  const deviceEvents = events.filter((event) => event.source === "device");
+  const inside = deviceEvents.filter((event) => event.inGeofence).length;
   const manualCount = events.filter((event) => event.source === "hr_manual").length;
-  const compliance = events.length === 0 ? 0 : Math.round((inside / events.length) * 100);
+  const compliance =
+    deviceEvents.length === 0 ? 0 : Math.round((inside / deviceEvents.length) * 100);
 
   return (
     <div className="space-y-8">
@@ -107,7 +109,8 @@ export default async function TeamPage() {
         <h1 className="text-2xl font-semibold tracking-tight">Team attendance</h1>
         <p className="mt-1 text-sm text-slate-400">
           {from} → {to} (UTC) · scope is derived from your role: direct reports for managers, your
-          site for hr_exec, the whole organisation for HR admin, auditor and super admin.
+          site for hr_exec, the whole organisation for HR admin, regional director, auditor and
+          super admin.
         </p>
       </div>
 
@@ -130,7 +133,7 @@ export default async function TeamPage() {
           <p className="text-xs uppercase tracking-wide text-slate-500">In geofence</p>
           <p className="mt-2 text-2xl font-semibold">{compliance}%</p>
           <p className="mt-1 text-xs text-slate-500">
-            {inside} of {events.length} device events
+            {inside} of {deviceEvents.length} device events
           </p>
         </div>
       </div>

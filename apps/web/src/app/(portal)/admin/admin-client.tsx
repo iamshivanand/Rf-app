@@ -7,6 +7,8 @@ import {
   type InviteResult,
   reissueInvite,
   removeEmployee,
+  resetEmployeeFace,
+  revokeEmployeeDevices,
   updateEmployee,
 } from "./actions";
 
@@ -19,6 +21,8 @@ export interface AdminEmployee {
   status: string;
   siteId: string | null;
   siteName: string | null;
+  managerId?: string | null;
+  managerName?: string | null;
   roles: string[];
   faceEnrolled: boolean;
   deviceCount: number;
@@ -57,6 +61,7 @@ function accessLabel(roles: string[]): string {
   if (roles.includes("super_admin")) return "Super admin";
   if (roles.includes("hr_admin")) return "HR admin";
   if (roles.includes("hr_exec")) return "HR exec";
+  if (roles.includes("regional_director")) return "Regional director";
   if (roles.includes("payroll")) return "Payroll";
   if (roles.includes("auditor")) return "Auditor";
   if (roles.includes("manager")) return "Manager";
@@ -65,11 +70,15 @@ function accessLabel(roles: string[]): string {
 
 /**
  * Access levels the edit form can switch between. Privileged bundles
- * (super admin, payroll, auditor, hr_exec) are managed elsewhere, so the form
- * shows them read-only rather than silently dropping a role.
+ * (super admin, payroll, auditor, hr_exec, regional_director) are managed
+ * elsewhere, so the form shows them read-only rather than silently dropping a role.
  */
 function editableAccess(roles: string[]): "employee" | "manager" | "hr_admin" | null {
-  if (["super_admin", "payroll", "auditor", "hr_exec"].some((role) => roles.includes(role))) {
+  if (
+    ["super_admin", "payroll", "auditor", "hr_exec", "regional_director"].some((role) =>
+      roles.includes(role),
+    )
+  ) {
     return null;
   }
   if (roles.includes("hr_admin")) return "hr_admin";
@@ -128,6 +137,7 @@ const FIELD =
 function EditEmployeeForm({
   employee,
   sites,
+  managers,
   saving,
   error,
   onCancel,
@@ -135,10 +145,16 @@ function EditEmployeeForm({
 }: {
   employee: AdminEmployee;
   sites: AdminSite[];
+  managers: AdminEmployee[];
   saving: boolean;
   error: string | null;
   onCancel: () => void;
-  onSave: (input: { fullName: string; siteId: string | null; access?: string }) => void;
+  onSave: (input: {
+    fullName: string;
+    siteId: string | null;
+    managerId: string | null;
+    access?: string;
+  }) => void;
 }) {
   const access = editableAccess(employee.roles);
 
@@ -150,10 +166,11 @@ function EditEmployeeForm({
         onSave({
           fullName: String(data.get("fullName") ?? ""),
           siteId: String(data.get("siteId") ?? "").trim() || null,
+          managerId: String(data.get("managerId") ?? "").trim() || null,
           access: access ? String(data.get("access") ?? access) : undefined,
         });
       }}
-      className="grid gap-3 sm:grid-cols-4"
+      className="grid gap-3 sm:grid-cols-5"
     >
       <label className="text-xs text-slate-400">
         Full name
@@ -174,6 +191,19 @@ function EditEmployeeForm({
               {site.name} ({site.radiusMeters} m)
             </option>
           ))}
+        </select>
+      </label>
+      <label className="text-xs text-slate-400">
+        Reporting manager
+        <select name="managerId" defaultValue={employee.managerId ?? ""} className={FIELD}>
+          <option value="">No manager</option>
+          {managers
+            .filter((m) => m.id !== employee.id && m.status === "active")
+            .map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.fullName} ({m.employeeCode})
+              </option>
+            ))}
         </select>
       </label>
       {access ? (
@@ -238,6 +268,9 @@ export function AdminClient({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [savingEdit, startSaveEdit] = useTransition();
   const [editError, setEditError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const refreshedFor = useRef<InviteResult | null>(null);
 
   // revalidatePath already refreshes the table; this is a fallback so the new
@@ -282,7 +315,7 @@ export function AdminClient({
 
   function onSaveEdit(
     employee: AdminEmployee,
-    input: { fullName: string; siteId: string | null; access?: string },
+    input: { fullName: string; siteId: string | null; managerId: string | null; access?: string },
   ) {
     setEditError(null);
     startSaveEdit(async () => {
@@ -295,6 +328,54 @@ export function AdminClient({
       }
     });
   }
+
+  async function onResetFace(employee: AdminEmployee) {
+    if (
+      !window.confirm(
+        `Reset face template for ${employee.fullName}? They will need to enrol again on their phone.`,
+      )
+    ) {
+      return;
+    }
+    setActionBusy(`face:${employee.id}`);
+    setActionMessage(null);
+    const result = await resetEmployeeFace(employee.id);
+    setActionBusy(null);
+    setActionMessage({
+      ok: result.ok,
+      text: result.ok
+        ? `Face template reset for ${employee.fullName}.`
+        : (result.message ?? "Could not reset face."),
+    });
+    if (result.ok) router.refresh();
+  }
+
+  async function onRevokeDevices(employee: AdminEmployee) {
+    if (!window.confirm(`Revoke all registered devices for ${employee.fullName}?`)) {
+      return;
+    }
+    setActionBusy(`dev:${employee.id}`);
+    setActionMessage(null);
+    const result = await revokeEmployeeDevices(employee.id);
+    setActionBusy(null);
+    setActionMessage({
+      ok: result.ok,
+      text: result.ok
+        ? `Revoked active devices for ${employee.fullName}.`
+        : (result.message ?? "Could not revoke devices."),
+    });
+    if (result.ok) router.refresh();
+  }
+
+  const needle = search.trim().toLowerCase();
+  const filteredEmployees = needle
+    ? employees.filter((e) =>
+        [e.fullName, e.employeeCode, e.email, e.siteName ?? "", e.managerName ?? ""]
+          .join(" ")
+          .toLowerCase()
+          .includes(needle),
+      )
+    : employees;
 
   return (
     <div className="space-y-8">
@@ -352,6 +433,23 @@ export function AdminClient({
             </select>
           </label>
           <label className="text-xs text-slate-400">
+            Reporting manager
+            <select
+              name="managerId"
+              defaultValue=""
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-500"
+            >
+              <option value="">No manager</option>
+              {employees
+                .filter((e) => e.status === "active")
+                .map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.fullName} ({e.employeeCode})
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label className="text-xs text-slate-400">
             Access level
             <select
               name="access"
@@ -386,22 +484,44 @@ export function AdminClient({
       </section>
 
       <section>
-        <div className="mb-3 flex items-baseline justify-between">
-          <h2 className="text-sm font-semibold">Employees</h2>
-          <span className="text-xs text-slate-500">{employees.length} total</span>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-baseline gap-3">
+            <h2 className="text-sm font-semibold">Employees</h2>
+            <span className="text-xs text-slate-500">
+              {filteredEmployees.length} of {employees.length}
+            </span>
+          </div>
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search name, code, email, site…"
+            className="w-full max-w-xs rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-1.5 text-sm text-slate-100 outline-none focus:border-emerald-500"
+          />
         </div>
+        {actionMessage ? (
+          <p
+            className={`mb-3 rounded-lg border px-3 py-2 text-xs ${
+              actionMessage.ok
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+            }`}
+          >
+            {actionMessage.text}
+          </p>
+        ) : null}
 
-        {employees.length === 0 ? (
+        {filteredEmployees.length === 0 ? (
           <p className="rounded-xl border border-slate-800 bg-slate-900/50 px-5 py-8 text-center text-sm text-slate-500">
-            No employees yet.
+            No matching employees.
           </p>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-slate-800">
-            <table className="w-full min-w-[900px] text-left text-sm">
+            <table className="w-full min-w-[980px] text-left text-sm">
               <thead className="bg-slate-900/70 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-4 py-3 font-medium">Employee</th>
                   <th className="px-4 py-3 font-medium">Site</th>
+                  <th className="px-4 py-3 font-medium">Manager</th>
                   <th className="px-4 py-3 font-medium">Access</th>
                   <th className="px-4 py-3 font-medium">Status</th>
                   <th className="px-4 py-3 font-medium">Face</th>
@@ -411,7 +531,7 @@ export function AdminClient({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {employees.map((employee) => (
+                {filteredEmployees.map((employee) => (
                   <Fragment key={employee.id}>
                     <tr className="bg-slate-900/30">
                       <td className="px-4 py-3">
@@ -421,18 +541,43 @@ export function AdminClient({
                         </p>
                       </td>
                       <td className="px-4 py-3 text-slate-400">{employee.siteName ?? "—"}</td>
+                      <td className="px-4 py-3 text-slate-400">{employee.managerName ?? "—"}</td>
                       <td className="px-4 py-3 text-slate-400">{accessLabel(employee.roles)}</td>
                       <td className="px-4 py-3">
                         <StatusPill status={employee.status} />
                       </td>
                       <td className="px-4 py-3">
                         {employee.faceEnrolled ? (
-                          <span className="text-emerald-400">Enrolled</span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-emerald-400">Enrolled</span>
+                            <button
+                              type="button"
+                              onClick={() => void onResetFace(employee)}
+                              disabled={actionBusy === `face:${employee.id}`}
+                              className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:border-amber-500/60 hover:text-amber-300 disabled:opacity-60"
+                            >
+                              Reset
+                            </button>
+                          </div>
                         ) : (
                           <span className="text-slate-500">Not yet</span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-slate-400">{employee.deviceCount}</td>
+                      <td className="px-4 py-3 text-slate-400">
+                        <div className="flex items-center gap-2">
+                          <span>{employee.deviceCount}</span>
+                          {employee.deviceCount > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => void onRevokeDevices(employee)}
+                              disabled={actionBusy === `dev:${employee.id}`}
+                              className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:border-rose-500/60 hover:text-rose-300 disabled:opacity-60"
+                            >
+                              Revoke
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
                       <td className="px-4 py-3">
                         {employee.status === "invited" ? (
                           <button
@@ -480,10 +625,11 @@ export function AdminClient({
                     </tr>
                     {editingId === employee.id ? (
                       <tr className="bg-slate-950/50">
-                        <td colSpan={8} className="px-4 py-4">
+                        <td colSpan={9} className="px-4 py-4">
                           <EditEmployeeForm
                             employee={employee}
                             sites={sites}
+                            managers={employees}
                             saving={savingEdit}
                             error={editError}
                             onCancel={() => setEditingId(null)}

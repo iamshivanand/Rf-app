@@ -2,6 +2,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useNotifications } from "@/components/notifications";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Card, Field, GhostButton, PrimaryButton } from "@/components/ui";
 import { ApiError } from "@/lib/api";
@@ -11,6 +12,7 @@ import { spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
 export default function LoginScreen() {
   const { signIn } = useAuth();
+  const notifications = useNotifications();
   const { styles } = useThemedStyles(createStyles);
 
   const [email, setEmail] = useState(DEMO_MODE ? "admin@demo.local" : "");
@@ -21,7 +23,9 @@ export default function LoginScreen() {
 
   async function onSubmit() {
     if (!email || !password) {
-      setError("Enter your work email and password.");
+      const msg = "Enter your work email and password.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Missing credentials", message: msg });
       return;
     }
 
@@ -30,11 +34,14 @@ export default function LoginScreen() {
     try {
       await signIn({ email, password, tenantSlug });
     } catch (caught) {
-      if (caught instanceof ApiError && caught.status === 0) {
-        setError(caught.message);
-      } else {
-        setError(caught instanceof Error ? caught.message : "Sign in failed.");
-      }
+      const msg =
+        caught instanceof ApiError && caught.status === 0
+          ? caught.message
+          : caught instanceof Error
+            ? caught.message
+            : "Sign in failed.";
+      setError(msg);
+      notifications.notify({ tone: "error", title: "Sign in failed", message: msg });
     } finally {
       setBusy(false);
     }
@@ -99,6 +106,7 @@ export default function LoginScreen() {
               label="New here? Activate with your invite code"
               onPress={() => router.push("/activate")}
             />
+            <GhostButton label="Forgot password?" onPress={() => router.push("/forgot-password")} />
           </Card>
 
           <View style={styles.footnote}>

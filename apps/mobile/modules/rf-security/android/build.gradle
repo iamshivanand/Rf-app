@@ -31,8 +31,9 @@ dependencies {
   // On-device face pipeline: MediaPipe Tasks runs the BlazeFace detector,
   // TensorFlow Lite runs the MobileFaceNet embedding model. 0.10.29+ ships
   // x86_64, so the pipeline also runs on emulators.
+  // 16 KB page-size aligned LiteRT runtime (replaces legacy 4 KB tensorflow-lite).
   implementation "com.google.mediapipe:tasks-vision:0.10.29"
-  implementation "org.tensorflow:tensorflow-lite:2.16.1"
+  implementation "com.google.ai.edge.litert:litert:1.4.0"
 }
 
 def safeExtGet(prop, fallback) {

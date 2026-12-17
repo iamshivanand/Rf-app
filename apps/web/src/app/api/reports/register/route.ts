@@ -29,12 +29,14 @@ export async function GET(request: Request) {
     return NextResponse.json(data, { status: response.status });
   }
 
+  const safeFrom = from.replace(/[^0-9A-Za-z_-]/g, "");
+  const safeTo = to.replace(/[^0-9A-Za-z_-]/g, "");
   const csv = await response.text();
   return new Response(csv, {
     status: 200,
     headers: {
       "content-type": "text/csv; charset=utf-8",
-      "content-disposition": `attachment; filename="attendance-register-${from}-to-${to}.csv"`,
+      "content-disposition": `attachment; filename="attendance-register-${safeFrom}-to-${safeTo}.csv"`,
       "cache-control": "no-store",
     },
   });

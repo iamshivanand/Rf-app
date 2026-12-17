@@ -25,6 +25,7 @@ const EMPLOYEE_PERMS: readonly Permission[] = [
   Permission.LEAVE_APPLY_PORTAL,
   Permission.LEAVE_ENCASH,
   Permission.LEAVE_CANCEL,
+  Permission.LEAVE_CANCEL_PORTAL,
   Permission.LEAVE_READ_SELF,
   Permission.PAYSLIP_READ_SELF,
 ];
@@ -66,11 +67,13 @@ const HR_ADMIN_PERMS: readonly Permission[] = [
 const REGIONAL_DIRECTOR_PERMS: readonly Permission[] = [
   Permission.APP_BROWSE,
   Permission.PROFILE_READ_SELF,
+  Permission.ATTENDANCE_READ_TEAM,
   Permission.ATTENDANCE_READ_ORG,
   Permission.ATTENDANCE_READ_COMMAND,
   Permission.ATTENDANCE_READ_SITE,
   Permission.LEAVE_READ_TEAM,
   Permission.EMPLOYEE_READ,
+  Permission.POLICY_READ,
   Permission.REPORT_READ,
 ];
 
@@ -89,6 +92,7 @@ const PAYROLL_PERMS: readonly Permission[] = [
 
 const AUDITOR_PERMS: readonly Permission[] = [
   Permission.APP_BROWSE,
+  Permission.ATTENDANCE_READ_TEAM,
   Permission.ATTENDANCE_READ_ORG,
   Permission.ATTENDANCE_READ_COMMAND,
   Permission.LEAVE_READ_TEAM,
@@ -96,7 +100,6 @@ const AUDITOR_PERMS: readonly Permission[] = [
   Permission.POLICY_READ,
   Permission.AUDIT_READ,
   Permission.REPORT_READ,
-  Permission.DEVICE_MANAGE,
 ];
 
 const SUPER_ADMIN_PERMS: readonly Permission[] = Object.values(Permission);

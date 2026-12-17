@@ -30,6 +30,6 @@ export const API_HOST = API_BASE.replace(/\/api$/, "");
  * full AAL2 flow can be exercised before the on-device face model is wired in.
  * Turn it off for any real deployment.
  */
-export const DEMO_MODE = process.env.EXPO_PUBLIC_DEMO_MODE !== "false";
+export const DEMO_MODE = process.env.EXPO_PUBLIC_DEMO_MODE === "true";
 
 export const CHALLENGE_TIMEOUT_MS = 120_000;

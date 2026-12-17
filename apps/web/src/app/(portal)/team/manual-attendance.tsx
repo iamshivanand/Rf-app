@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { type ManualMarkResult, markAttendance } from "./actions";
 
 export interface ManualAttendanceEmployee {
@@ -21,10 +21,26 @@ export function ManualAttendanceForm({ employees }: { employees: ManualAttendanc
     markAttendance,
     INITIAL,
   );
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const [occurredAtLocal, setOccurredAtLocal] = useState("");
 
-  // datetime-local needs a local-time string without the Z suffix.
-  const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000);
-  const defaultStamp = now.toISOString().slice(0, 16);
+  useEffect(() => {
+    const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000);
+    setOccurredAtLocal(now.toISOString().slice(0, 16));
+  }, []);
+
+  useEffect(() => {
+    if (state.ok) {
+      formRef.current?.reset();
+      const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000);
+      setOccurredAtLocal(now.toISOString().slice(0, 16));
+    }
+  }, [state.ok]);
+
+  const occurredAtIso =
+    occurredAtLocal && !Number.isNaN(Date.parse(occurredAtLocal))
+      ? new Date(occurredAtLocal).toISOString()
+      : "";
 
   return (
     <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
@@ -34,7 +50,8 @@ export function ManualAttendanceForm({ employees }: { employees: ManualAttendanc
         event and in the audit log. Nothing is ever edited in place.
       </p>
 
-      <form action={formAction} className="mt-4 grid gap-4 sm:grid-cols-2">
+      <form ref={formRef} action={formAction} className="mt-4 grid gap-4 sm:grid-cols-2">
+        <input type="hidden" name="occurredAtIso" value={occurredAtIso} />
         <label className="text-xs text-slate-400">
           Employee
           <select
@@ -67,7 +84,8 @@ export function ManualAttendanceForm({ employees }: { employees: ManualAttendanc
             name="occurredAt"
             type="datetime-local"
             required
-            defaultValue={defaultStamp}
+            value={occurredAtLocal}
+            onChange={(e) => setOccurredAtLocal(e.target.value)}
             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-500"
           />
         </label>
@@ -97,8 +115,7 @@ export function ManualAttendanceForm({ employees }: { employees: ManualAttendanc
         <p className={`mt-3 text-sm ${state.ok ? "text-emerald-300" : "text-rose-300"}`}>
           {state.message}
         </p>
-      ) : null}
-      {state.ok ? (
+      ) : state.ok ? (
         <p className="mt-3 text-sm text-emerald-300">
           Correction recorded. It is visible to the employee with your reason attached.
         </p>

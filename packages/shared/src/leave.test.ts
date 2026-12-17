@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LeaveApplyRequest, leaveDayCount } from "./leave.js";
+import { countWorkingDays, LeaveApplyRequest, leaveDayCount } from "./leave.js";
 
 const base = {
   type: "casual" as const,
@@ -27,6 +27,26 @@ describe("leaveDayCount", () => {
 
   it("returns 0 for an inverted range", () => {
     expect(leaveDayCount("2026-12-02", "2026-11-30")).toBe(0);
+  });
+});
+
+describe("countWorkingDays", () => {
+  it("excludes weekends and holidays", () => {
+    // 2027-01-08 (Fri) to 2027-01-11 (Mon) = 2 working days (Sat/Sun excluded)
+    expect(countWorkingDays("2027-01-08", "2027-01-11", { weeklyOffDays: [0, 6] }, false)).toBe(2);
+    // Excluding 2027-01-11 as a holiday leaves 1 working day
+    expect(
+      countWorkingDays(
+        "2027-01-08",
+        "2027-01-11",
+        { weeklyOffDays: [0, 6], holidays: new Set(["2027-01-11"]) },
+        false,
+      ),
+    ).toBe(1);
+    // Weekend-only returns 0
+    expect(countWorkingDays("2027-01-09", "2027-01-10", { weeklyOffDays: [0, 6] }, false)).toBe(0);
+    // Half day on a working day returns 0.5
+    expect(countWorkingDays("2027-01-08", "2027-01-08", { weeklyOffDays: [0, 6] }, true)).toBe(0.5);
   });
 });
 

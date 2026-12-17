@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { getAccessToken } from "@/lib/session";
-import { RegularisationDecisionForm } from "./decision-form";
+import { PendingRegularisationQueue } from "./pending-queue";
 
 interface RegularisationRequest {
   id: string;
@@ -85,45 +85,7 @@ export default async function RegularisationPage() {
         </p>
       </div>
 
-      {canApprove ? (
-        <section className="overflow-hidden rounded-xl border border-slate-800">
-          <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-5 py-3">
-            <h2 className="text-sm font-semibold">Awaiting decision</h2>
-            <span className="text-xs text-slate-500">{pending.length}</span>
-          </div>
-          <ul className="divide-y divide-slate-800">
-            {pending.length === 0 ? (
-              <li className="px-5 py-8 text-center text-sm text-slate-500">
-                Nothing is waiting for a decision.
-              </li>
-            ) : (
-              pending.map((request) => (
-                <li
-                  key={request.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"
-                >
-                  <div>
-                    <p className="text-sm font-medium text-slate-200">
-                      {request.employeeName ?? "Employee"}
-                      <span className="ml-2 text-xs font-normal text-slate-500">
-                        {request.employeeCode ?? ""}
-                      </span>
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      {request.workDate} · {formatWindow(request)} · {request.reason}
-                    </p>
-                  </div>
-                  {request.canDecide ? (
-                    <RegularisationDecisionForm requestId={request.id} />
-                  ) : (
-                    <span className="text-xs text-slate-500">Outside your team</span>
-                  )}
-                </li>
-              ))
-            )}
-          </ul>
-        </section>
-      ) : null}
+      {canApprove ? <PendingRegularisationQueue pending={pending} /> : null}
 
       <section className="overflow-hidden rounded-xl border border-slate-800">
         <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-5 py-3">

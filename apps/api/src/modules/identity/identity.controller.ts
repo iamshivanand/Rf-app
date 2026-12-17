@@ -4,13 +4,19 @@ import { Permission } from "@rfapp/policy";
 import {
   type ActivateAccountRequest as ActivateAccountInput,
   ActivateAccountRequest,
+  type ChangePasswordRequest as ChangePasswordInput,
+  ChangePasswordRequest,
   type DeviceRegisterRequest as DeviceRegisterInput,
   DeviceRegisterRequest,
   type FaceEnrollRequest as FaceEnrollInput,
   FaceEnrollRequest,
+  type ForgotPasswordRequest as ForgotPasswordInput,
+  ForgotPasswordRequest,
   type LoginRequest as LoginInput,
   LoginRequest,
   RefreshRequest,
+  type ResetPasswordRequest as ResetPasswordInput,
+  ResetPasswordRequest,
   type StepUpChallengeRequest as StepUpChallengeInput,
   StepUpChallengeRequest,
   type StepUpVerifyRequest as StepUpVerifyInput,
@@ -42,12 +48,43 @@ export class IdentityController {
   }
 
   @Public()
+  @Post("auth/logout")
+  @ApiOperation({ summary: "Revoke a refresh session on sign-out." })
+  logout(@Body(new ZodPipe(RefreshRequest)) body: RefreshRequest) {
+    return this.identity.logout(body.refreshToken);
+  }
+
+  @Public()
   @Post("auth/activate")
   @ApiOperation({
     summary: "Activate an invited account with HR's one-time code and a self-chosen password.",
   })
   activate(@Body(new ZodPipe(ActivateAccountRequest)) body: ActivateAccountInput) {
     return this.identity.activate(body);
+  }
+
+  @Public()
+  @Post("auth/password/forgot")
+  @ApiOperation({ summary: "Request a one-time password reset code via email." })
+  forgotPassword(@Body(new ZodPipe(ForgotPasswordRequest)) body: ForgotPasswordInput) {
+    return this.identity.forgotPassword(body);
+  }
+
+  @Public()
+  @Post("auth/password/reset")
+  @ApiOperation({ summary: "Reset password using an emailed one-time code." })
+  resetPassword(@Body(new ZodPipe(ResetPasswordRequest)) body: ResetPasswordInput) {
+    return this.identity.resetPassword(body);
+  }
+
+  @Post("auth/password/change")
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Change password while signed in." })
+  changePassword(
+    @CurrentAuth() auth: AuthContext,
+    @Body(new ZodPipe(ChangePasswordRequest)) body: ChangePasswordInput,
+  ) {
+    return this.identity.changePassword(auth, body);
   }
 
   @Get("auth/me")

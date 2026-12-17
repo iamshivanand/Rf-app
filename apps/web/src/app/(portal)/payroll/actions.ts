@@ -65,21 +65,22 @@ export async function managePayrollPeriod(
   const reason = String(formData.get("reason") ?? "").trim();
   if (!periodId) return { ok: false, message: "Missing payroll period." };
 
+  const safeId = encodeURIComponent(periodId);
   let path: string;
   let method = "POST";
   let body: string | undefined;
 
   switch (intent) {
     case "lock":
-      path = `/payroll/periods/${periodId}/lock`;
+      path = `/payroll/periods/${safeId}/lock`;
       body = JSON.stringify({ reason });
       break;
     case "unlock":
-      path = `/payroll/periods/${periodId}/unlock`;
+      path = `/payroll/periods/${safeId}/unlock`;
       body = JSON.stringify({ reason });
       break;
     case "delete":
-      path = `/payroll/periods/${periodId}`;
+      path = `/payroll/periods/${safeId}`;
       method = "DELETE";
       break;
     default:
@@ -106,4 +107,66 @@ export async function managePayrollPeriod(
           ? "Period re-opened. The snapshot was discarded; the audit log keeps both actions."
           : "Open period deleted.",
   };
+}
+
+export async function saveSalaryStructure(
+  _previous: PayrollActionResult,
+  formData: FormData,
+): Promise<PayrollActionResult> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, message: "Your session expired. Sign in again." };
+
+  const employeeId = String(formData.get("employeeId") ?? "").trim();
+  if (!employeeId) return { ok: false, message: "Missing employee." };
+
+  const num = (key: string, fallback = 0) => {
+    const raw = String(formData.get(key) ?? "").trim();
+    if (!raw) return fallback;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+
+  const optNum = (key: string): number | null => {
+    const raw = String(formData.get(key) ?? "").trim();
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+
+  const payload = {
+    basicMonthly: num("basicMonthly", 0),
+    hraMonthly: num("hraMonthly", 0),
+    specialAllowanceMonthly: num("specialAllowanceMonthly", 0),
+    otherAllowanceMonthly: num("otherAllowanceMonthly", 0),
+    pfApplicable: formData.get("pfApplicable") === "on",
+    pfWageCap: formData.get("pfWageCap") === "on",
+    esiApplicable: formData.get("esiApplicable") === "on",
+    ptApplicable: formData.get("ptApplicable") === "on",
+    tdsMonthlyOverride: optNum("tdsMonthlyOverride"),
+    overtimeHourlyRate: optNum("overtimeHourlyRate"),
+    bankAccountNumber: String(formData.get("bankAccountNumber") ?? "").trim() || null,
+    bankIfsc:
+      String(formData.get("bankIfsc") ?? "")
+        .trim()
+        .toUpperCase() || null,
+    bankName: String(formData.get("bankName") ?? "").trim() || null,
+    pan:
+      String(formData.get("pan") ?? "")
+        .trim()
+        .toUpperCase() || null,
+    uan: String(formData.get("uan") ?? "").trim() || null,
+  };
+
+  const response = await apiFetch(
+    `/payroll/structures/${encodeURIComponent(employeeId)}`,
+    { method: "PUT", body: JSON.stringify(payload) },
+    token,
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { ok: false, message: errorMessage(data, "Could not save salary structure.") };
+  }
+
+  revalidatePath("/payroll");
+  return { ok: true, message: "Salary structure saved." };
 }

@@ -39,7 +39,7 @@ export type PunchResponse = z.infer<typeof PunchResponse>;
  * by the server at the configured office-closing time for sessions that were
  * never closed by the employee.
  */
-export const AttendanceSource = z.enum(["device", "hr_manual", "auto_punch_out"]);
+export const AttendanceSource = z.enum(["device", "hr_manual", "auto_punch_out", "regularisation"]);
 export type AttendanceSource = z.infer<typeof AttendanceSource>;
 
 export const ManualAttendanceRequest = z.object({

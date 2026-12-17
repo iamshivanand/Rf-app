@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -81,6 +82,7 @@ export class AdminService {
         status: users.status,
         siteId: employees.siteId,
         siteName: sites.name,
+        managerId: employees.managerId,
         createdAt: employees.createdAt,
       })
       .from(employees)
@@ -100,6 +102,7 @@ export class AdminService {
     for (const role of roles) {
       if (!isRole(role)) throw new BadRequestException(`unknown role: ${role}`);
     }
+    this.assertCanAssignRoles(auth, roles);
 
     const [existingUser] = await this.db
       .select({ id: users.id })
@@ -200,6 +203,7 @@ export class AdminService {
       for (const role of roles) {
         if (!isRole(role)) throw new BadRequestException(`unknown role: ${role}`);
       }
+      this.assertCanAssignRoles(auth, roles);
       if (employee.userId === auth.userId) {
         throw new BadRequestException("you cannot change your own access level");
       }
@@ -344,7 +348,13 @@ export class AdminService {
         .select({ userId: userRoles.userId, status: users.status })
         .from(userRoles)
         .innerJoin(users, eq(users.id, userRoles.userId))
-        .where(and(eq(userRoles.role, Role.SUPER_ADMIN), eq(users.status, "active")));
+        .where(
+          and(
+            eq(users.tenantId, auth.tenantId),
+            eq(userRoles.role, Role.SUPER_ADMIN),
+            eq(users.status, "active"),
+          ),
+        );
       if (superAdmins.length <= 1) {
         throw new BadRequestException("cannot remove the last active super admin");
       }
@@ -421,17 +431,92 @@ export class AdminService {
     }));
   }
 
+  private assertCanAssignRoles(auth: AuthContext, roles: readonly string[]): void {
+    const restricted: readonly string[] = [Role.SUPER_ADMIN, Role.PAYROLL, Role.AUDITOR];
+    if (!auth.roles.includes(Role.SUPER_ADMIN) && roles.some((role) => restricted.includes(role))) {
+      throw new ForbiddenException("only a super admin can assign super_admin, payroll or auditor");
+    }
+  }
+
+  async resetFace(auth: AuthContext, employeeId: string): Promise<EmployeeView> {
+    const employee = await this.requireEmployee(auth.tenantId, employeeId);
+    await this.db
+      .update(biometricEnrollments)
+      .set({ active: false })
+      .where(
+        and(
+          eq(biometricEnrollments.tenantId, auth.tenantId),
+          eq(biometricEnrollments.userId, employee.userId),
+          eq(biometricEnrollments.kind, "face"),
+          eq(biometricEnrollments.active, true),
+        ),
+      );
+    await this.audit.record({
+      tenantId: auth.tenantId,
+      actorId: auth.userId,
+      action: "employee.face_reset",
+      resource: `employee:${employeeId}`,
+      detail: { email: employee.email },
+    });
+    return this.viewOf(auth, employeeId);
+  }
+
+  async revokeDevices(auth: AuthContext, employeeId: string): Promise<EmployeeView> {
+    const employee = await this.requireEmployee(auth.tenantId, employeeId);
+    await this.db
+      .update(devices)
+      .set({ status: "revoked" })
+      .where(
+        and(
+          eq(devices.tenantId, auth.tenantId),
+          eq(devices.userId, employee.userId),
+          eq(devices.status, "active"),
+        ),
+      );
+    await this.audit.record({
+      tenantId: auth.tenantId,
+      actorId: auth.userId,
+      action: "device.revoke_all",
+      resource: `employee:${employeeId}`,
+      detail: { email: employee.email },
+    });
+    return this.viewOf(auth, employeeId);
+  }
+
   /**
    * Mirror the site's polygon jsonb into its PostGIS geography(Polygon)
    * column, or clear the column when the polygon is removed.
    */
-  private async syncPolygonGeog(siteId: string, polygon: CreateSiteRequest["polygon"]) {
+  private async syncPolygonGeog(
+    executor: Pick<Database, "execute">,
+    siteId: string,
+    polygon: CreateSiteRequest["polygon"],
+  ) {
     if (!polygon || polygon.length < 3) {
-      await this.db.execute(sql`UPDATE sites SET geog_polygon = NULL WHERE id = ${siteId}::uuid`);
+      await executor.execute(sql`UPDATE sites SET geog_polygon = NULL WHERE id = ${siteId}::uuid`);
       return;
     }
     const polygonJson = JSON.stringify(polygon);
-    await this.db.execute(sql`
+    const validRes = await executor.execute(sql`
+      SELECT ST_IsValid(
+        ST_SetSRID(ST_MakePolygon(ST_AddPoint(
+          ST_MakeLine(ST_SetSRID(ST_MakePoint((v ->> 'lng')::double precision, (v ->> 'lat')::double precision), 4326) ORDER BY o),
+          (SELECT ST_SetSRID(ST_MakePoint((j.v ->> 'lng')::double precision, (j.v ->> 'lat')::double precision), 4326)
+           FROM jsonb_array_elements(${polygonJson}::jsonb) WITH ORDINALITY AS j(v, o)
+           WHERE j.o = 1)
+        )), 4326)
+      ) AS valid
+      FROM jsonb_array_elements(${polygonJson}::jsonb) WITH ORDINALITY AS t(v, o)
+    `);
+    const validRow = (
+      Array.isArray(validRes)
+        ? validRes[0]
+        : (validRes as { rows?: Array<{ valid?: boolean }> }).rows?.[0]
+    ) as { valid?: boolean } | undefined;
+    if (!validRow?.valid) {
+      throw new BadRequestException("site polygon is self-intersecting or invalid");
+    }
+    await executor.execute(sql`
       UPDATE sites
       SET geog_polygon = (
         SELECT ST_SetSRID(ST_MakePolygon(ST_AddPoint(
@@ -452,26 +537,29 @@ export class AdminService {
    * shared contract before it reaches the database check constraint.
    */
   async createSite(auth: AuthContext, input: CreateSiteRequest): Promise<SiteView> {
-    const [created] = await this.db
-      .insert(sites)
-      .values({
-        tenantId: auth.tenantId,
-        name: input.name.trim(),
-        lat: input.lat.toFixed(6),
-        lng: input.lng.toFixed(6),
-        radiusMeters: input.radiusMeters,
-        bssids: [],
-        polygon: input.polygon ?? null,
-      })
-      .returning({ id: sites.id });
-    if (!created) throw new BadRequestException("could not create site");
-    await this.syncPolygonGeog(created.id, input.polygon);
+    const siteId = await this.db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(sites)
+        .values({
+          tenantId: auth.tenantId,
+          name: input.name.trim(),
+          lat: input.lat.toFixed(6),
+          lng: input.lng.toFixed(6),
+          radiusMeters: input.radiusMeters,
+          bssids: [],
+          polygon: input.polygon ?? null,
+        })
+        .returning({ id: sites.id });
+      if (!created) throw new BadRequestException("could not create site");
+      await this.syncPolygonGeog(tx, created.id, input.polygon);
+      return created.id;
+    });
 
     await this.audit.record({
       tenantId: auth.tenantId,
       actorId: auth.userId,
       action: "site.create",
-      resource: `site:${created.id}`,
+      resource: `site:${siteId}`,
       detail: {
         name: input.name.trim(),
         lat: input.lat,
@@ -480,7 +568,7 @@ export class AdminService {
       },
     });
 
-    return this.siteViewOf(auth.tenantId, created.id);
+    return this.siteViewOf(auth.tenantId, siteId);
   }
 
   /** Edit an office location; every change is audited with before/after values. */
@@ -511,10 +599,12 @@ export class AdminService {
       throw new BadRequestException("at least one field is required");
     }
 
-    await this.db.update(sites).set(patch).where(eq(sites.id, siteId));
-    if (input.polygon !== undefined) {
-      await this.syncPolygonGeog(siteId, input.polygon);
-    }
+    await this.db.transaction(async (tx) => {
+      await tx.update(sites).set(patch).where(eq(sites.id, siteId));
+      if (input.polygon !== undefined) {
+        await this.syncPolygonGeog(tx, siteId, input.polygon);
+      }
+    });
 
     await this.audit.record({
       tenantId: auth.tenantId,
@@ -549,6 +639,7 @@ export class AdminService {
         status: users.status,
         siteId: employees.siteId,
         siteName: sites.name,
+        managerId: employees.managerId,
         createdAt: employees.createdAt,
       })
       .from(employees)
@@ -574,13 +665,17 @@ export class AdminService {
       status: string;
       siteId: string | null;
       siteName: string | null;
+      managerId: string | null;
       createdAt: Date;
     }>,
   ): Promise<EmployeeView[]> {
     if (rows.length === 0) return [];
     const userIds = rows.map((row) => row.userId);
+    const managerIds = [
+      ...new Set(rows.map((r) => r.managerId).filter((id): id is string => Boolean(id))),
+    ];
 
-    const [roleRows, faceRows, deviceRows] = await Promise.all([
+    const [roleRows, faceRows, deviceRows, managerRows] = await Promise.all([
       this.db
         .select({ userId: userRoles.userId, role: userRoles.role })
         .from(userRoles)
@@ -606,7 +701,15 @@ export class AdminService {
             inArray(devices.userId, userIds),
           ),
         ),
+      managerIds.length > 0
+        ? this.db
+            .select({ id: employees.id, fullName: employees.fullName })
+            .from(employees)
+            .where(and(eq(employees.tenantId, tenantId), inArray(employees.id, managerIds)))
+        : Promise.resolve([]),
     ]);
+
+    const managerNames = new Map(managerRows.map((m) => [m.id, m.fullName]));
 
     const roles = new Map<string, string[]>();
     for (const row of roleRows) {
@@ -630,6 +733,8 @@ export class AdminService {
       status: row.status,
       siteId: row.siteId,
       siteName: row.siteName,
+      managerId: row.managerId,
+      managerName: row.managerId ? (managerNames.get(row.managerId) ?? null) : null,
       roles: (roles.get(row.userId) ?? []).sort(),
       faceEnrolled: faces.has(row.userId),
       deviceCount: deviceCounts.get(row.userId) ?? 0,

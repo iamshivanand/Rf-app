@@ -34,6 +34,7 @@ export async function markAttendance(
 
   const employeeId = String(formData.get("employeeId") ?? "").trim();
   const type = String(formData.get("type") ?? "").trim();
+  const occurredAtIso = String(formData.get("occurredAtIso") ?? "").trim();
   const occurredAt = String(formData.get("occurredAt") ?? "").trim();
   const reason = String(formData.get("reason") ?? "").trim();
 
@@ -41,10 +42,14 @@ export async function markAttendance(
   if (type !== "IN" && type !== "OUT") {
     return { ok: false, message: "Pick IN or OUT." };
   }
-  if (!occurredAt) return { ok: false, message: "Pick the date and time of the punch." };
+  if (!occurredAtIso && !occurredAt) {
+    return { ok: false, message: "Pick the date and time of the punch." };
+  }
   if (reason.length < 5) {
     return { ok: false, message: "Explain why this correction is needed (at least 5 characters)." };
   }
+
+  const resolvedIso = occurredAtIso || new Date(occurredAt).toISOString();
 
   const response = await apiFetch(
     "/attendance/manual",
@@ -53,7 +58,7 @@ export async function markAttendance(
       body: JSON.stringify({
         employeeId,
         type,
-        occurredAt: new Date(occurredAt).toISOString(),
+        occurredAt: resolvedIso,
         reason,
       }),
     },

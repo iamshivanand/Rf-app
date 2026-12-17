@@ -23,12 +23,14 @@ import {
   attendanceRegularisations,
   attendanceSettings,
   employees,
+  users,
 } from "../../db/schema.js";
 import type { AuthContext } from "../../security/auth-context.js";
-import { zonedTimeToUtc } from "../attendance/time-zone.js";
-// Value imports: both are constructor-injected (see scripts/check-di-imports.mjs).
+import { zonedDateString, zonedTimeToUtc } from "../attendance/time-zone.js";
+// Value imports: all are constructor-injected (see scripts/check-di-imports.mjs).
 import { AuditService } from "../audit/audit.service.js";
 import { ProofStore } from "../identity/proof.store.js";
+import { MailService } from "../mail/mail.service.js";
 
 type RegularisationRow = typeof attendanceRegularisations.$inferSelect;
 
@@ -49,6 +51,7 @@ export class RegularisationService {
     @Inject(DB) private readonly db: Database,
     private readonly proofs: ProofStore,
     private readonly audit: AuditService,
+    private readonly mail: MailService,
   ) {}
 
   async submit(
@@ -82,7 +85,13 @@ export class RegularisationService {
       livenessScore = proof.livenessScore.toFixed(4);
     }
 
-    const today = new Date().toISOString().slice(0, 10);
+    const [settings] = await this.db
+      .select({ timeZone: attendanceSettings.timeZone })
+      .from(attendanceSettings)
+      .where(eq(attendanceSettings.tenantId, auth.tenantId))
+      .limit(1);
+    const timeZone = settings?.timeZone ?? "Asia/Kolkata";
+    const today = zonedDateString(new Date(), timeZone);
     if (input.workDate > today) {
       throw new BadRequestException("a correction cannot be requested for a future date");
     }
@@ -120,6 +129,22 @@ export class RegularisationService {
         actionTokenJti: action?.jti ?? null,
       },
     });
+
+    if (employee.managerId) {
+      const [mgr] = await this.db
+        .select({ email: users.email })
+        .from(employees)
+        .innerJoin(users, eq(users.id, employees.userId))
+        .where(eq(employees.id, employee.managerId))
+        .limit(1);
+      if (mgr?.email) {
+        void this.mail.sendMail({
+          to: mgr.email,
+          subject: `Attendance correction requested for ${created.workDate}`,
+          text: `An attendance correction was submitted for ${created.workDate} (${created.inTime ?? "—"} to ${created.outTime ?? "—"}).\nReason: ${created.reason}\n\nOpen the RFApp HR portal to review.`,
+        });
+      }
+    }
 
     return toView(created, true);
   }
@@ -239,14 +264,23 @@ export class RegularisationService {
           .limit(1);
 
         let prevHash = last?.hash ?? null;
-        const times: Array<{ type: "IN" | "OUT"; clock: string | null }> = [
-          { type: "IN", clock: row.request.inTime },
-          { type: "OUT", clock: row.request.outTime },
+        const overnightOut =
+          Boolean(row.request.inTime) &&
+          Boolean(row.request.outTime) &&
+          row.request.outTime! < row.request.inTime!;
+        const outWorkDate = overnightOut
+          ? new Date(Date.parse(`${row.request.workDate}T00:00:00.000Z`) + 86_400_000)
+              .toISOString()
+              .slice(0, 10)
+          : row.request.workDate;
+        const times: Array<{ type: "IN" | "OUT"; clock: string | null; workDate: string }> = [
+          { type: "IN", clock: row.request.inTime, workDate: row.request.workDate },
+          { type: "OUT", clock: row.request.outTime, workDate: outWorkDate },
         ];
 
         for (const item of times) {
           if (!item.clock) continue;
-          const occurredAt = zonedTimeToUtc(row.request.workDate, item.clock, timeZone);
+          const occurredAt = zonedTimeToUtc(item.workDate, item.clock, timeZone);
           const clientEventId = randomUUID();
           const payloadHash = sha256Hex(
             canonicalJson({
@@ -324,6 +358,19 @@ export class RegularisationService {
         appliedEventIds: result.request.appliedEventIds,
       },
     });
+
+    const [empUser] = await this.db
+      .select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, result.employee.userId))
+      .limit(1);
+    if (empUser?.email) {
+      void this.mail.sendMail({
+        to: empUser.email,
+        subject: `Attendance correction ${result.request.status} (${result.request.workDate})`,
+        text: `Your attendance correction for ${result.request.workDate} was ${result.request.status}.\n${input.note ? `Note: ${input.note}` : ""}`,
+      });
+    }
 
     return toView(result.request, false, result.employee.employeeCode, result.employee.fullName);
   }

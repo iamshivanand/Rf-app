@@ -109,7 +109,7 @@ export function computeDailyStatus(input: DailyStatusInput): DailyStatusResult {
     }
   }
 
-  if (open && now.getTime() > open.getTime()) {
+  if (open && date === today && now.getTime() > open.getTime()) {
     workedMs += Math.max(0, Math.min(now.getTime(), to) - open.getTime());
   }
 
@@ -117,6 +117,7 @@ export function computeDailyStatus(input: DailyStatusInput): DailyStatusResult {
   const grace = shift?.graceMinutes ?? 10;
   const earlyGrace = shift?.earlyExitGraceMinutes ?? 10;
   const halfDayMinutes = shift?.halfDayMinutes ?? 240;
+  const fullDayMinutes = shift?.fullDayMinutes ?? 480;
   const overtimeAfter = shift?.overtimeAfterMinutes ?? 480;
 
   const lateMinutes = firstIn
@@ -148,8 +149,10 @@ export function computeDailyStatus(input: DailyStatusInput): DailyStatusResult {
   } else if (!firstIn) {
     status = "absent";
   } else if (!lastOut) {
-    status = date === today ? "in_progress" : "present";
+    status = date === today ? "in_progress" : "half_day";
   } else if (workedMinutes < halfDayMinutes) {
+    status = "absent";
+  } else if (workedMinutes < fullDayMinutes) {
     status = "half_day";
   } else {
     status = "present";

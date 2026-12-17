@@ -349,6 +349,24 @@ async function main(): Promise<void> {
     tenantSlug: seeded.tenantSlug,
   });
 
+  const managerMe = await call("GET", "/auth/me", undefined, managerSession.accessToken);
+  if (managerMe.faceEnrolled) {
+    await expectFailure("12b. face overwrite", () =>
+      call(
+        "POST",
+        "/enrollment/face",
+        { embedding: seeded.embedding, modelVersion: "smoke-v1", quality: 0.99 },
+        managerSession.accessToken,
+      ),
+    );
+    await call(
+      "POST",
+      `/employees/${managerMe.employee.id}/reset-face`,
+      undefined,
+      session.accessToken,
+    );
+  }
+
   await call(
     "POST",
     "/enrollment/face",

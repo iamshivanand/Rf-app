@@ -220,6 +220,41 @@ async function main(): Promise<void> {
         }
       }
 
+      if (["EMP001", "EMP002", "EMP003", "EMP004", "EMP005"].includes(account.code)) {
+        const basic =
+          account.code === "EMP001"
+            ? "60000.00"
+            : account.code === "EMP003"
+              ? "30000.00"
+              : "40000.00";
+        const hra =
+          account.code === "EMP001"
+            ? "30000.00"
+            : account.code === "EMP003"
+              ? "15000.00"
+              : "20000.00";
+        const special = account.code === "EMP003" ? "5000.00" : "15000.00";
+        await db
+          .insert(schema.salaryStructures)
+          .values({
+            tenantId: tenant.id,
+            employeeId: employee.id,
+            effectiveFrom: "2020-01-01",
+            basicMonthly: basic,
+            hraMonthly: hra,
+            specialAllowanceMonthly: special,
+            otherAllowanceMonthly: "0.00",
+            pfApplicable: true,
+            pfWageCap: true,
+            esiApplicable: true,
+            ptApplicable: true,
+            bankAccountNumber: `501000000${account.code.slice(-3)}`,
+            bankIfsc: "HDFC0000123",
+            bankName: "HDFC Bank",
+          })
+          .onConflictDoNothing();
+      }
+
       results.push({ account, employeeId: employee.id });
     }
 

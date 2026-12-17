@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import { api } from "../api";
 import { deviceStore } from "../session";
 import { HardwareSigner, nativeSignerAvailable } from "./native";
@@ -43,13 +44,14 @@ export async function ensureRegisteredDevice(
     return { deviceId: stored.deviceId, hardwareBacked: registration.hardwareBacked };
   }
 
-  if (options.forceNew) {
+  if (options.forceNew || (stored && stored.userId !== userId)) {
     await signer.reset();
     await deviceStore.clear();
   }
 
   const registration = await signer.ensureKey();
   const { deviceId } = await api.registerDevice(accessToken, {
+    platform: Platform.OS === "ios" ? "ios" : "android",
     publicKeyJwk: registration.publicKeyJwk as unknown as Record<string, unknown>,
     hardwareBacked: registration.hardwareBacked,
     keyAttestationChain: registration.keyAttestationChain ?? null,

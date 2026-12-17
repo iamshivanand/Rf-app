@@ -31,11 +31,13 @@ import {
   leaveBalances,
   leaveRequests,
   leaveTypes,
+  users,
 } from "../../db/schema.js";
 import type { AuthContext } from "../../security/auth-context.js";
-// Value imports: both are constructor-injected (see scripts/check-di-imports.mjs).
+// Value imports: all are constructor-injected (see scripts/check-di-imports.mjs).
 import { AuditService } from "../audit/audit.service.js";
 import { ProofStore } from "../identity/proof.store.js";
+import { MailService } from "../mail/mail.service.js";
 
 type LeaveTypeRow = typeof leaveTypes.$inferSelect;
 type LeaveRequestRow = typeof leaveRequests.$inferSelect;
@@ -63,6 +65,7 @@ export class LeaveService {
     @Inject(DB) private readonly db: Database,
     private readonly proofs: ProofStore,
     private readonly audit: AuditService,
+    private readonly mail: MailService,
   ) {}
 
   // ---------------------------------------------------------------- reads
@@ -129,14 +132,14 @@ export class LeaveService {
   async pending(auth: AuthContext): Promise<LeaveRequestView[]> {
     const approver = await this.requireEmployee(auth);
     const isHr = auth.roles.some((role) => ORG_WIDE_ROLES.has(role));
-    const isAuditor = auth.roles.includes("auditor");
+    const isReadOnly = auth.roles.includes("auditor") || auth.roles.includes("regional_director");
 
     const filters = [
       eq(leaveRequests.tenantId, auth.tenantId),
       eq(leaveRequests.status, "pending"),
     ];
-    if (isAuditor) {
-      // Auditors can read every pending request but never decide one.
+    if (isReadOnly) {
+      // Auditors and regional directors read every pending request but never decide one.
     } else if (isHr) {
       // HR sees the HR tier plus their own direct reports at the manager tier.
       filters.push(
@@ -161,7 +164,7 @@ export class LeaveService {
     return rows.map(({ request, type, employee }) => {
       const stage = request.approvalStage as LeaveApprovalStage;
       const canDecide =
-        !isAuditor &&
+        !isReadOnly &&
         ((stage === "manager" && employee.managerId === approver.id) || (stage === "hr" && isHr));
       return toRequestView(
         request,
@@ -364,13 +367,37 @@ export class LeaveService {
       },
     });
 
+    if (created.status === "pending" && employee.managerId) {
+      const [mgr] = await this.db
+        .select({ email: users.email, fullName: employees.fullName })
+        .from(employees)
+        .innerJoin(users, eq(users.id, employees.userId))
+        .where(eq(employees.id, employee.managerId))
+        .limit(1);
+      if (mgr?.email) {
+        void this.mail.sendMail({
+          to: mgr.email,
+          subject: `Leave request from ${employee.fullName} (${type.name})`,
+          text: `${employee.fullName} requested ${days} day(s) of ${type.name} (${input.fromDate} to ${input.toDate}).\nReason: ${input.reason}\n\nOpen the RFApp HR portal to review.`,
+        });
+      }
+    }
+
     return toRequestView(created, type, true);
   }
 
-  async cancel(auth: AuthContext, input: LeaveCancelRequest): Promise<LeaveRequestView> {
+  async cancel(
+    auth: AuthContext,
+    input: LeaveCancelRequest,
+    channel: "step_up" | "portal" = "step_up",
+  ): Promise<LeaveRequestView> {
     const employee = await this.requireEmployee(auth);
-    const action = this.requireAction(auth, ProtectedAction.LEAVE_CANCEL);
-    await this.consumeProof(auth, action.jti);
+    let actionTokenJti: string | null = null;
+    if (channel === "step_up") {
+      const action = this.requireAction(auth, ProtectedAction.LEAVE_CANCEL);
+      await this.consumeProof(auth, action.jti);
+      actionTokenJti = action.jti;
+    }
 
     const result = await this.db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`leave:${employee.id}`}))`);
@@ -435,7 +462,7 @@ export class LeaveService {
       actorId: auth.userId,
       action: "leave.cancel",
       resource: `leave_request:${result.request.id}`,
-      detail: { reason: input.reason ?? null, actionTokenJti: action.jti },
+      detail: { reason: input.reason ?? null, channel, actionTokenJti },
     });
 
     return toRequestView(result.request, result.type, true);
@@ -587,6 +614,22 @@ export class LeaveService {
       },
     });
 
+    if (result.request.status === "approved" || result.request.status === "rejected") {
+      const [empUser] = await this.db
+        .select({ email: users.email, fullName: employees.fullName })
+        .from(employees)
+        .innerJoin(users, eq(users.id, employees.userId))
+        .where(eq(employees.id, result.request.employeeId))
+        .limit(1);
+      if (empUser?.email) {
+        void this.mail.sendMail({
+          to: empUser.email,
+          subject: `Leave request ${result.request.status} (${result.type.name})`,
+          text: `Your ${result.type.name} request (${result.request.fromDate} to ${result.request.toDate}) was ${result.request.status}.\n${input.note ? `Note: ${input.note}` : ""}`,
+        });
+      }
+    }
+
     return toRequestView(result.request, result.type, false);
   }
 
@@ -615,7 +658,7 @@ export class LeaveService {
 
   private async requireEmployee(auth: AuthContext) {
     const [employee] = await this.db
-      .select({ id: employees.id, managerId: employees.managerId })
+      .select({ id: employees.id, managerId: employees.managerId, fullName: employees.fullName })
       .from(employees)
       .where(and(eq(employees.userId, auth.userId), eq(employees.tenantId, auth.tenantId)))
       .limit(1);

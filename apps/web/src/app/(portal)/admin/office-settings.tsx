@@ -16,6 +16,8 @@ export interface AttendanceSettingsView {
   enabled: boolean;
   time: string;
   timeZone: string;
+  overtimeMode?: "daily" | "weekly";
+  overtimeWeeklyCapMinutes?: number;
   updatedAt: string | null;
   updatedByName: string | null;
 }
@@ -41,6 +43,33 @@ function numberFrom(form: FormData, key: string): number {
 }
 
 function SiteFields({ site }: { site?: AdminSite }) {
+  const [lat, setLat] = useState(site?.lat !== undefined ? String(site.lat) : "");
+  const [lng, setLng] = useState(site?.lng !== undefined ? String(site.lng) : "");
+  const [geoStatus, setGeoStatus] = useState<string | null>(null);
+  const [locating, setLocating] = useState(false);
+
+  function handleUseCurrentLocation() {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setGeoStatus("Browser location is not supported.");
+      return;
+    }
+    setLocating(true);
+    setGeoStatus(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLat(pos.coords.latitude.toFixed(6));
+        setLng(pos.coords.longitude.toFixed(6));
+        setGeoStatus(`Filled (±${Math.round(pos.coords.accuracy)} m).`);
+        setLocating(false);
+      },
+      (err) => {
+        setGeoStatus(err.message || "Could not get browser location.");
+        setLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 10_000 },
+    );
+  }
+
   return (
     <>
       <label className="text-xs text-slate-400 sm:col-span-2">
@@ -63,7 +92,8 @@ function SiteFields({ site }: { site?: AdminSite }) {
           min={-90}
           max={90}
           required
-          defaultValue={site?.lat ?? ""}
+          value={lat}
+          onChange={(e) => setLat(e.target.value)}
           placeholder="12.971599"
           className={FIELD}
         />
@@ -77,7 +107,8 @@ function SiteFields({ site }: { site?: AdminSite }) {
           min={-180}
           max={180}
           required
-          defaultValue={site?.lng ?? ""}
+          value={lng}
+          onChange={(e) => setLng(e.target.value)}
           placeholder="77.594566"
           className={FIELD}
         />
@@ -88,7 +119,7 @@ function SiteFields({ site }: { site?: AdminSite }) {
           name="radiusMeters"
           type="number"
           min={10}
-          max={20}
+          max={30}
           step={1}
           required
           defaultValue={site?.radiusMeters ?? 20}
@@ -96,6 +127,17 @@ function SiteFields({ site }: { site?: AdminSite }) {
         />
         <span className="mt-1 block text-[11px] text-slate-500">Allowed 10-30 m.</span>
       </label>
+      <div className="flex flex-wrap items-center gap-2 sm:col-span-4">
+        <button
+          type="button"
+          onClick={handleUseCurrentLocation}
+          disabled={locating}
+          className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500/60 hover:text-emerald-300 disabled:opacity-60"
+        >
+          {locating ? "Locating…" : "Use my current location"}
+        </button>
+        {geoStatus ? <span className="text-xs text-slate-400">{geoStatus}</span> : null}
+      </div>
     </>
   );
 }
@@ -104,12 +146,15 @@ export function OfficeSettings({
   sites,
   settings,
   canRun,
+  section = "all",
 }: {
   sites: AdminSite[];
   settings: AttendanceSettingsView;
   canRun: boolean;
+  section?: "all" | "locations" | "automation";
 }) {
   const router = useRouter();
+  const [createFormKey, setCreateFormKey] = useState(0);
   const [creating, startCreate] = useTransition();
   const [createError, setCreateError] = useState<string | null>(null);
   const [createOk, setCreateOk] = useState<string | null>(null);
@@ -142,6 +187,7 @@ export function OfficeSettings({
       const result = await createSite(input);
       if (result.ok) {
         setCreateOk("Office location created.");
+        setCreateFormKey((k) => k + 1);
         router.refresh();
       } else {
         setCreateError(result.message ?? "Could not create the office location.");
@@ -172,10 +218,16 @@ export function OfficeSettings({
   function onSaveSettings(form: FormData) {
     setSettingsError(null);
     setSettingsOk(null);
+    const overtimeModeRaw = String(form.get("overtimeMode") ?? settings.overtimeMode ?? "daily");
+    const capRaw = Number(
+      form.get("overtimeWeeklyCapMinutes") ?? settings.overtimeWeeklyCapMinutes ?? 2880,
+    );
     const input: AttendanceSettingsInput = {
       enabled: form.get("enabled") === "on",
       time: String(form.get("time") ?? ""),
       timeZone: String(form.get("timeZone") ?? "").trim(),
+      overtimeMode: overtimeModeRaw === "weekly" ? "weekly" : "daily",
+      overtimeWeeklyCapMinutes: Number.isFinite(capRaw) ? capRaw : 2880,
     };
     startSaveSettings(async () => {
       const result = await updateAttendanceSettings(input);
@@ -204,219 +256,251 @@ export function OfficeSettings({
 
   return (
     <div className="space-y-8">
-      <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold">Office locations</h2>
-            <p className="mt-1 text-xs text-slate-400">
-              Employees can only punch in or out within the radius of the office they are assigned
-              to. A punch outside it is refused at step-up, before the event is written.
-            </p>
+      {section === "all" || section === "locations" ? (
+        <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">Office locations</h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Employees can only punch in or out within the radius of the office they are assigned
+                to. A punch outside it is refused at step-up, before the event is written.
+              </p>
+            </div>
+            <span className="text-xs text-slate-500">{sites.length} location(s)</span>
           </div>
-          <span className="text-xs text-slate-500">{sites.length} location(s)</span>
-        </div>
 
-        <div className="mt-4 space-y-3">
-          {sites.length === 0 ? (
-            <p className="rounded-lg border border-slate-800 bg-slate-950/40 px-4 py-6 text-center text-sm text-slate-500">
-              No office locations yet. Add one below before assigning sites to employees.
-            </p>
-          ) : (
-            sites.map((site) => (
-              <div key={site.id} className="rounded-lg border border-slate-800 bg-slate-950/40">
-                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                  <div>
-                    <p className="text-sm font-medium text-slate-200">
-                      {site.name}
-                      {!site.active ? (
-                        <span className="ml-2 rounded bg-rose-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-rose-300">
-                          inactive
-                        </span>
-                      ) : null}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {site.lat.toFixed(6)}, {site.lng.toFixed(6)} · {site.radiusMeters} m ·{" "}
-                      {site.employeeCount} employee(s)
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditError(null);
-                      setEditingId(editingId === site.id ? null : site.id);
-                    }}
-                    className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500/60 hover:text-emerald-300"
-                  >
-                    {editingId === site.id ? "Close" : "Edit"}
-                  </button>
-                </div>
-
-                {editingId === site.id ? (
-                  <form
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      onSave(site, new FormData(event.currentTarget));
-                    }}
-                    className="grid gap-3 border-t border-slate-800 px-4 py-4 sm:grid-cols-4"
-                  >
-                    <SiteFields site={site} />
-                    <label className="flex items-center gap-2 text-xs text-slate-400 sm:col-span-2">
-                      <input
-                        name="active"
-                        type="checkbox"
-                        defaultChecked={site.active}
-                        className="h-4 w-4 rounded border-slate-600 bg-slate-950"
-                      />
-                      Active — employees assigned here may punch
-                    </label>
-                    <div className="flex items-end gap-2 sm:col-span-2">
-                      <button
-                        type="submit"
-                        disabled={saving}
-                        className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
-                      >
-                        {saving ? "Saving…" : "Save office"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingId(null)}
-                        className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 hover:border-slate-500"
-                      >
-                        Cancel
-                      </button>
+          <div className="mt-4 space-y-3">
+            {sites.length === 0 ? (
+              <p className="rounded-lg border border-slate-800 bg-slate-950/40 px-4 py-6 text-center text-sm text-slate-500">
+                No office locations yet. Add one below before assigning sites to employees.
+              </p>
+            ) : (
+              sites.map((site) => (
+                <div key={site.id} className="rounded-lg border border-slate-800 bg-slate-950/40">
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                    <div>
+                      <p className="text-sm font-medium text-slate-200">
+                        {site.name}
+                        {!site.active ? (
+                          <span className="ml-2 rounded bg-rose-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-rose-300">
+                            inactive
+                          </span>
+                        ) : null}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {site.lat.toFixed(6)}, {site.lng.toFixed(6)} · {site.radiusMeters} m ·{" "}
+                        {site.employeeCount} employee(s)
+                      </p>
                     </div>
-                    {editError ? (
-                      <p className="text-sm text-rose-300 sm:col-span-4">{editError}</p>
-                    ) : null}
-                  </form>
-                ) : null}
-              </div>
-            ))
-          )}
-        </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditError(null);
+                        setEditingId(editingId === site.id ? null : site.id);
+                      }}
+                      className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500/60 hover:text-emerald-300"
+                    >
+                      {editingId === site.id ? "Close" : "Edit"}
+                    </button>
+                  </div>
 
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            onCreate(new FormData(event.currentTarget));
-          }}
-          className="mt-5 grid gap-3 border-t border-slate-800 pt-5 sm:grid-cols-4"
-        >
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 sm:col-span-4">
-            Add a location
+                  {editingId === site.id ? (
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        onSave(site, new FormData(event.currentTarget));
+                      }}
+                      className="grid gap-3 border-t border-slate-800 px-4 py-4 sm:grid-cols-4"
+                    >
+                      <SiteFields site={site} />
+                      <label className="flex items-center gap-2 text-xs text-slate-400 sm:col-span-2">
+                        <input
+                          name="active"
+                          type="checkbox"
+                          defaultChecked={site.active}
+                          className="h-4 w-4 rounded border-slate-600 bg-slate-950"
+                        />
+                        Active — employees assigned here may punch
+                      </label>
+                      <div className="flex items-end gap-2 sm:col-span-2">
+                        <button
+                          type="submit"
+                          disabled={saving}
+                          className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+                        >
+                          {saving ? "Saving…" : "Save office"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 hover:border-slate-500"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      {editError ? (
+                        <p className="text-sm text-rose-300 sm:col-span-4">{editError}</p>
+                      ) : null}
+                    </form>
+                  ) : null}
+                </div>
+              ))
+            )}
+          </div>
+
+          <form
+            key={createFormKey}
+            onSubmit={(event) => {
+              event.preventDefault();
+              onCreate(new FormData(event.currentTarget));
+            }}
+            className="mt-5 grid gap-3 border-t border-slate-800 pt-5 sm:grid-cols-4"
+          >
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 sm:col-span-4">
+              Add a location
+            </p>
+            <SiteFields />
+            <div className="flex items-end sm:col-span-2">
+              <button
+                type="submit"
+                disabled={creating}
+                className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+              >
+                {creating ? "Creating…" : "Create office"}
+              </button>
+            </div>
+            {createError ? (
+              <p className="text-sm text-rose-300 sm:col-span-4">{createError}</p>
+            ) : null}
+            {createOk ? <p className="text-sm text-emerald-300 sm:col-span-4">{createOk}</p> : null}
+          </form>
+        </section>
+      ) : null}
+
+      {section === "all" || section === "automation" ? (
+        <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
+          <h2 className="text-sm font-semibold">Attendance automation</h2>
+          <p className="mt-1 text-xs text-slate-400">
+            At the closing time the server appends an OUT event to every session still open from the
+            last 7 days. It runs at AAL1 with source <code>auto_punch_out</code>, on the same hash
+            chain as a normal punch, and is idempotent per day.
           </p>
-          <SiteFields />
-          <div className="flex items-end sm:col-span-2">
-            <button
-              type="submit"
-              disabled={creating}
-              className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
-            >
-              {creating ? "Creating…" : "Create office"}
-            </button>
-          </div>
-          {createError ? (
-            <p className="text-sm text-rose-300 sm:col-span-4">{createError}</p>
+
+          <form
+            key={createFormKey}
+            onSubmit={(event) => {
+              event.preventDefault();
+              onSaveSettings(new FormData(event.currentTarget));
+            }}
+            className="mt-4 grid gap-3 sm:grid-cols-4"
+          >
+            <label className="flex items-center gap-2 text-xs text-slate-400 sm:col-span-4">
+              <input
+                name="enabled"
+                type="checkbox"
+                defaultChecked={settings.enabled}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-950"
+              />
+              Enable automatic punch-out
+            </label>
+            <label className="text-xs text-slate-400">
+              Closing time
+              <input
+                name="time"
+                type="time"
+                required
+                defaultValue={settings.time}
+                className={FIELD}
+              />
+            </label>
+            <label className="text-xs text-slate-400 sm:col-span-2">
+              Time zone
+              <input
+                name="timeZone"
+                required
+                list="tz-options"
+                defaultValue={settings.timeZone}
+                className={FIELD}
+              />
+              <datalist id="tz-options">
+                {TIME_ZONES.map((zone) => (
+                  <option key={zone} value={zone} />
+                ))}
+              </datalist>
+              <span className="mt-1 block text-[11px] text-slate-500">
+                An IANA zone, e.g. Asia/Kolkata. The time is wall-clock in this zone.
+              </span>
+            </label>
+            <label className="text-xs text-slate-400">
+              Overtime mode
+              <select
+                name="overtimeMode"
+                defaultValue={settings.overtimeMode ?? "daily"}
+                className={FIELD}
+              >
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+              </select>
+            </label>
+            <label className="text-xs text-slate-400">
+              Weekly cap (min)
+              <input
+                name="overtimeWeeklyCapMinutes"
+                type="number"
+                min={600}
+                max={6000}
+                defaultValue={settings.overtimeWeeklyCapMinutes ?? 2880}
+                className={FIELD}
+              />
+            </label>
+            <div className="flex items-end sm:col-span-2">
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+              >
+                {savingSettings ? "Saving…" : "Save automation"}
+              </button>
+            </div>
+            {settingsError ? (
+              <p className="text-sm text-rose-300 sm:col-span-4">{settingsError}</p>
+            ) : null}
+            {settingsOk ? (
+              <p className="text-sm text-emerald-300 sm:col-span-4">{settingsOk}</p>
+            ) : null}
+          </form>
+
+          <p className="mt-3 text-xs text-slate-500" suppressHydrationWarning>
+            {settings.updatedAt
+              ? `Last changed ${new Intl.DateTimeFormat("en-IN", {
+                  timeZone: settings.timeZone || "UTC",
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                }).format(new Date(settings.updatedAt))} (${settings.timeZone || "UTC"})${
+                  settings.updatedByName ? ` by ${settings.updatedByName}` : ""
+                }.`
+              : "Using defaults: disabled, 18:30 UTC."}
+          </p>
+
+          {canRun ? (
+            <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-800 pt-4">
+              <button
+                type="button"
+                onClick={onRun}
+                disabled={running || !settings.enabled}
+                className="rounded-lg border border-emerald-500/40 px-4 py-2 text-sm font-medium text-emerald-200 hover:bg-emerald-500/10 disabled:opacity-50"
+              >
+                {running ? "Running…" : "Run now"}
+              </button>
+              <span className="text-xs text-slate-500">
+                Super admin only. Saves the OUT events immediately; a second run adds nothing.
+              </span>
+            </div>
           ) : null}
-          {createOk ? <p className="text-sm text-emerald-300 sm:col-span-4">{createOk}</p> : null}
-        </form>
-      </section>
-
-      <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
-        <h2 className="text-sm font-semibold">Attendance automation</h2>
-        <p className="mt-1 text-xs text-slate-400">
-          At the closing time the server appends an OUT event to every session still open from the
-          last 7 days. It runs at AAL1 with source <code>auto_punch_out</code>, on the same hash
-          chain as a normal punch, and is idempotent per day.
-        </p>
-
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            onSaveSettings(new FormData(event.currentTarget));
-          }}
-          className="mt-4 grid gap-3 sm:grid-cols-4"
-        >
-          <label className="flex items-center gap-2 text-xs text-slate-400 sm:col-span-4">
-            <input
-              name="enabled"
-              type="checkbox"
-              defaultChecked={settings.enabled}
-              className="h-4 w-4 rounded border-slate-600 bg-slate-950"
-            />
-            Enable automatic punch-out
-          </label>
-          <label className="text-xs text-slate-400">
-            Closing time
-            <input
-              name="time"
-              type="time"
-              required
-              defaultValue={settings.time}
-              className={FIELD}
-            />
-          </label>
-          <label className="text-xs text-slate-400 sm:col-span-2">
-            Time zone
-            <input
-              name="timeZone"
-              required
-              list="tz-options"
-              defaultValue={settings.timeZone}
-              className={FIELD}
-            />
-            <datalist id="tz-options">
-              {TIME_ZONES.map((zone) => (
-                <option key={zone} value={zone} />
-              ))}
-            </datalist>
-            <span className="mt-1 block text-[11px] text-slate-500">
-              An IANA zone, e.g. Asia/Kolkata. The time is wall-clock in this zone.
-            </span>
-          </label>
-          <div className="flex items-end">
-            <button
-              type="submit"
-              disabled={savingSettings}
-              className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
-            >
-              {savingSettings ? "Saving…" : "Save automation"}
-            </button>
-          </div>
-          {settingsError ? (
-            <p className="text-sm text-rose-300 sm:col-span-4">{settingsError}</p>
-          ) : null}
-          {settingsOk ? (
-            <p className="text-sm text-emerald-300 sm:col-span-4">{settingsOk}</p>
-          ) : null}
-        </form>
-
-        <p className="mt-3 text-xs text-slate-500">
-          {settings.updatedAt
-            ? `Last changed ${new Date(settings.updatedAt).toLocaleString()}${
-                settings.updatedByName ? ` by ${settings.updatedByName}` : ""
-              }.`
-            : "Using defaults: disabled, 18:30 UTC."}
-        </p>
-
-        {canRun ? (
-          <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-800 pt-4">
-            <button
-              type="button"
-              onClick={onRun}
-              disabled={running || !settings.enabled}
-              className="rounded-lg border border-emerald-500/40 px-4 py-2 text-sm font-medium text-emerald-200 hover:bg-emerald-500/10 disabled:opacity-50"
-            >
-              {running ? "Running…" : "Run now"}
-            </button>
-            <span className="text-xs text-slate-500">
-              Super admin only. Saves the OUT events immediately; a second run adds nothing.
-            </span>
-          </div>
-        ) : null}
-        {runMessage ? <p className="mt-2 text-sm text-emerald-300">{runMessage}</p> : null}
-        {runError ? <p className="mt-2 text-sm text-rose-300">{runError}</p> : null}
-      </section>
+          {runMessage ? <p className="mt-2 text-sm text-emerald-300">{runMessage}</p> : null}
+          {runError ? <p className="mt-2 text-sm text-rose-300">{runError}</p> : null}
+        </section>
+      ) : null}
     </div>
   );
 }

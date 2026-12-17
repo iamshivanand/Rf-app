@@ -3,6 +3,7 @@
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.biometric.BiometricManager
@@ -10,11 +11,13 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import expo.modules.kotlin.Promise
+import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
+import java.security.InvalidKeyException
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -69,6 +72,19 @@ class RfSecurityModule : Module() {
     AsyncFunction("analyzeFace") { imageBase64: String, promise: Promise ->
       analyzeFace(imageBase64, promise)
     }
+
+    AsyncFunction("analyzeFacePair") { frame1Base64: String, frame2Base64: String, promise: Promise ->
+      analyzeFacePair(frame1Base64, frame2Base64, promise)
+    }
+  }
+
+  private fun decodeBase64Image(imageBase64: String): ByteArray {
+    val clean = if (imageBase64.contains(",")) {
+      imageBase64.substringAfter(",")
+    } else {
+      imageBase64
+    }
+    return Base64.decode(clean, Base64.DEFAULT)
   }
 
   private fun analyzeFace(imageBase64: String, promise: Promise) {
@@ -79,13 +95,35 @@ class RfSecurityModule : Module() {
     }
     thread {
       try {
-        val clean = if (imageBase64.contains(",")) {
-          imageBase64.substringAfter(",")
-        } else {
-          imageBase64
-        }
-        val bytes = Base64.decode(clean, Base64.DEFAULT)
+        val bytes = decodeBase64Image(imageBase64)
         val result = FaceEngine.analyse(context, bytes)
+        promise.resolve(
+          mapOf(
+            "found" to true,
+            "embedding" to result.embedding.map { it.toDouble() },
+            "livenessScore" to result.livenessScore,
+            "quality" to result.quality,
+            "modelVersion" to FaceEngine.MODEL_VERSION,
+            "livenessVersion" to FaceEngine.LIVENESS_VERSION,
+          ),
+        )
+      } catch (error: Exception) {
+        promise.reject("FACE_ANALYSIS_FAILED", error.message ?: "Face analysis failed", error)
+      }
+    }
+  }
+
+  private fun analyzeFacePair(frame1Base64: String, frame2Base64: String, promise: Promise) {
+    val context = appContext?.applicationContext
+    if (context == null) {
+      promise.reject("E_NO_CONTEXT", "No application context for the face engine", null)
+      return
+    }
+    thread {
+      try {
+        val bytes1 = decodeBase64Image(frame1Base64)
+        val bytes2 = decodeBase64Image(frame2Base64)
+        val result = FaceEngine.analysePair(context, bytes1, bytes2)
         promise.resolve(
           mapOf(
             "found" to true,
@@ -104,7 +142,40 @@ class RfSecurityModule : Module() {
 
   private fun ensureKey(alias: String, requireBiometric: Boolean): String {
     if (!keyStore.containsAlias(alias)) {
-      generateKey(alias, requireBiometric)
+      if (requireBiometric) {
+        val context = appContext?.reactContext ?: appContext?.applicationContext
+        if (context != null) {
+          val canAuth = BiometricManager.from(context)
+            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+          if (canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
+            throw CodedException(
+              "E_NO_BIOMETRICS",
+              "No biometric lock is enrolled on this phone. Set up fingerprint or face unlock in Android settings.",
+              null,
+            )
+          }
+          if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            throw CodedException(
+              "E_NO_BIOMETRICS",
+              "Biometric hardware is unavailable on this device.",
+              null,
+            )
+          }
+        }
+      }
+      try {
+        generateKey(alias, requireBiometric)
+      } catch (error: Exception) {
+        val message = error.message ?: ""
+        if (message.contains("biometric", ignoreCase = true) || error is IllegalStateException) {
+          throw CodedException(
+            "E_NO_BIOMETRICS",
+            "No biometric lock is enrolled on this phone. Set up fingerprint or face unlock in Android settings.",
+            error,
+          )
+        }
+        throw error
+      }
     }
     return publicKeyJson(alias)
   }
@@ -196,6 +267,25 @@ class RfSecurityModule : Module() {
     }
 
     try {
+      val canAuth = BiometricManager.from(activity)
+        .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+      if (canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
+        promise.reject(
+          "E_NO_BIOMETRICS",
+          "No biometric lock is enrolled on this phone. Set up fingerprint or face unlock in Android settings.",
+          null,
+        )
+        return
+      }
+      if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+        promise.reject(
+          "E_NO_BIOMETRICS",
+          "Biometric authentication is unavailable on this device right now.",
+          null,
+        )
+        return
+      }
+
       val privateKey = keyStore.getKey(alias, null) as PrivateKey
       val signature = Signature.getInstance("SHA256withECDSA").apply { initSign(privateKey) }
 
@@ -233,9 +323,27 @@ class RfSecurityModule : Module() {
         }
       }
 
-      BiometricPrompt(activity, executor, callback).authenticate(
-        promptInfo,
-        BiometricPrompt.CryptoObject(signature),
+      activity.runOnUiThread {
+        try {
+          BiometricPrompt(activity, executor, callback).authenticate(
+            promptInfo,
+            BiometricPrompt.CryptoObject(signature),
+          )
+        } catch (error: Exception) {
+          promise.reject("E_FAILED", error.message ?: error.toString(), error)
+        }
+      }
+    } catch (error: KeyPermanentlyInvalidatedException) {
+      promise.reject(
+        "E_KEY_INVALIDATED",
+        "Your device biometrics changed. Re-register this device from Profile.",
+        error,
+      )
+    } catch (error: InvalidKeyException) {
+      promise.reject(
+        "E_KEY_INVALIDATED",
+        "Your signing key is no longer valid. Re-register this device from Profile.",
+        error,
       )
     } catch (error: Exception) {
       promise.reject("E_FAILED", error.message ?: error.toString(), error)

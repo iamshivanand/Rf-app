@@ -100,7 +100,17 @@ export class LeaveController {
     @CurrentAuth() auth: AuthContext,
     @Body(new ZodPipe(LeaveCancelRequest)) body: LeaveCancelInput,
   ) {
-    return this.leave.cancel(auth, body);
+    return this.leave.cancel(auth, body, "step_up");
+  }
+
+  @Post("requests/cancel/portal")
+  @RequirePermission(Permission.LEAVE_CANCEL_PORTAL)
+  @ApiOperation({ summary: "Cancel a pending leave request from the HR portal (AAL1)." })
+  cancelPortal(
+    @CurrentAuth() auth: AuthContext,
+    @Body(new ZodPipe(LeaveCancelRequest)) body: LeaveCancelInput,
+  ) {
+    return this.leave.cancel(auth, body, "portal");
   }
 
   @Post("requests/decision")

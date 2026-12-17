@@ -6,20 +6,21 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from "@nestjs/common";
-import type {
+import {
   ProtectedAction,
-  ShiftSwapDecisionRequest,
+  type ShiftSwapDecisionRequest,
   ShiftSwapSubmitRequest,
   ShiftSwapTargetDecisionRequest,
   ShiftSwapView,
 } from "@rfapp/shared";
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { type Database, DB } from "../../db/db.module.js";
 import { employees, shiftAssignments, shiftOverrides, shiftSwaps, users } from "../../db/schema.js";
 import type { AuthContext } from "../../security/auth-context.js";
-// Value import: AuditService is constructor-injected (see scripts/check-di-imports.mjs).
+// Value imports: all are constructor-injected (see scripts/check-di-imports.mjs).
 import { AuditService } from "../audit/audit.service.js";
 import { ProofStore } from "../identity/proof.store.js";
+import { MailService } from "../mail/mail.service.js";
 
 type SwapRow = typeof shiftSwaps.$inferSelect;
 
@@ -43,6 +44,7 @@ export class ShiftSwapService {
     @Inject(DB) private readonly db: Database,
     private readonly proofs: ProofStore,
     private readonly audit: AuditService,
+    private readonly mail: MailService,
   ) {}
 
   async submit(
@@ -113,7 +115,43 @@ export class ShiftSwapService {
       },
     });
 
+    const [targetUser] = await this.db
+      .select({ email: users.email })
+      .from(employees)
+      .innerJoin(users, eq(users.id, employees.userId))
+      .where(eq(employees.id, input.targetEmployeeId))
+      .limit(1);
+    if (targetUser?.email) {
+      void this.mail.sendMail({
+        to: targetUser.email,
+        subject: `Shift swap offer from ${requester.fullName} (${created.requesterDate})`,
+        text: `${requester.fullName} offered to swap shifts on ${created.requesterDate}.\nReason: ${created.reason}\n\nOpen RFApp to accept or decline.`,
+      });
+    }
+
     return this.toView(created, auth, true);
+  }
+
+  /** Active colleagues in the same tenant who can be picked as a shift swap target. */
+  async colleagues(
+    auth: AuthContext,
+  ): Promise<Array<{ id: string; fullName: string; employeeCode: string }>> {
+    const me = await this.requireEmployee(auth);
+    return this.db
+      .select({
+        id: employees.id,
+        fullName: employees.fullName,
+        employeeCode: employees.employeeCode,
+      })
+      .from(employees)
+      .where(
+        and(
+          eq(employees.tenantId, auth.tenantId),
+          eq(employees.status, "active"),
+          ne(employees.id, me.id),
+        ),
+      )
+      .orderBy(asc(employees.fullName));
   }
 
   /** Swaps where the signed-in user is requester or target. */
@@ -136,17 +174,29 @@ export class ShiftSwapService {
 
   /**
    * Queue: the target sees swaps waiting for their consent; HR also sees
-   * accepted swaps waiting for the final decision. Auditors read everything.
+   * accepted swaps waiting for the final decision; managers see accepted swaps
+   * involving their direct reports. Oversight roles read everything.
    */
   async pending(auth: AuthContext): Promise<ShiftSwapView[]> {
-    const employee = await this.requireEmployee(auth);
     const isHr = auth.roles.some((role) => HR_ROLES.has(role));
-    const isAuditor = auth.roles.includes("auditor");
+    const isOversight = auth.roles.includes("auditor") || auth.roles.includes("regional_director");
+    const isManager = auth.roles.includes("manager");
+
+    const employee = isOversight ? await this.findEmployee(auth) : await this.requireEmployee(auth);
 
     const filters = [eq(shiftSwaps.tenantId, auth.tenantId), eq(shiftSwaps.status, "pending")];
-    if (!isHr && !isAuditor) {
-      filters.push(eq(shiftSwaps.targetId, employee.id));
-      filters.push(eq(shiftSwaps.targetDecision, "pending"));
+    if (!isHr && !isOversight) {
+      if (isManager && employee) {
+        filters.push(
+          or(
+            and(eq(shiftSwaps.targetId, employee.id), eq(shiftSwaps.targetDecision, "pending")),
+            eq(shiftSwaps.targetDecision, "accepted"),
+          )!,
+        );
+      } else if (employee) {
+        filters.push(eq(shiftSwaps.targetId, employee.id));
+        filters.push(eq(shiftSwaps.targetDecision, "pending"));
+      }
     } else if (isHr) {
       filters.push(
         or(eq(shiftSwaps.targetDecision, "accepted"), eq(shiftSwaps.targetDecision, "pending"))!,
@@ -160,8 +210,28 @@ export class ShiftSwapService {
       .orderBy(shiftSwaps.requesterDate)
       .limit(200);
 
-    const visible = rows.filter((row) => isAuditor || isHr || row.targetId === employee.id);
-    return Promise.all(visible.map((row) => this.toView(row, auth, false)));
+    let reportIds = new Set<string>();
+    if (isManager && !isHr && employee) {
+      const reports = await this.db
+        .select({ id: employees.id })
+        .from(employees)
+        .where(and(eq(employees.tenantId, auth.tenantId), eq(employees.managerId, employee.id)));
+      reportIds = new Set(reports.map((r) => r.id));
+    }
+
+    const visible = rows.filter(
+      (row) =>
+        isOversight ||
+        isHr ||
+        (employee && row.targetId === employee.id && row.targetDecision === "pending") ||
+        (isManager &&
+          employee &&
+          row.targetDecision === "accepted" &&
+          row.requesterId !== employee.id &&
+          row.targetId !== employee.id &&
+          (reportIds.has(row.requesterId) || reportIds.has(row.targetId))),
+    );
+    return Promise.all(visible.map((row) => this.toView(row, auth, false, reportIds)));
   }
 
   async decideTarget(
@@ -170,46 +240,70 @@ export class ShiftSwapService {
     channel: "step-up" | "portal" = "step-up",
   ): Promise<ShiftSwapView> {
     const employee = await this.requireEmployee(auth);
-    if (channel === "portal" && (!input.note || input.note.trim().length < 5)) {
+    if (channel === "step-up") {
+      const action = this.requireAction(auth, ProtectedAction.SHIFT_SWAP_SUBMIT);
+      await this.consumeProof(auth, action.jti);
+    } else if (!input.note || input.note.trim().length < 5) {
       throw new BadRequestException(
         "a note (at least 5 characters) is required when deciding from the portal",
       );
     }
 
-    const [row] = await this.db
-      .select()
-      .from(shiftSwaps)
-      .where(and(eq(shiftSwaps.id, input.requestId), eq(shiftSwaps.tenantId, auth.tenantId)))
-      .limit(1);
-    if (!row) throw new NotFoundException("swap request not found");
-    if (row.targetId !== employee.id) {
-      throw new ForbiddenException("this swap was not offered to you");
-    }
-    if (row.status !== "pending") {
-      throw new BadRequestException(`this swap is already ${row.status}`);
-    }
+    const updated = await this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(shiftSwaps)
+        .where(and(eq(shiftSwaps.id, input.requestId), eq(shiftSwaps.tenantId, auth.tenantId)))
+        .limit(1)
+        .for("update", { of: shiftSwaps });
+      if (!row) throw new NotFoundException("swap request not found");
+      if (row.targetId !== employee.id) {
+        throw new ForbiddenException("this swap was not offered to you");
+      }
+      if (row.status !== "pending") {
+        throw new BadRequestException(`this swap is already ${row.status}`);
+      }
+      if (row.targetDecision !== "pending") {
+        throw new BadRequestException(`you already ${row.targetDecision} this swap`);
+      }
 
-    const [updated] = await this.db
-      .update(shiftSwaps)
-      .set({
-        targetDecision: input.decision === "accept" ? "accepted" : "declined",
-        targetDecidedAt: new Date(),
-        status: input.decision === "accept" ? "pending" : "rejected",
-        decisionNote: input.note?.trim() || row.decisionNote,
-      })
-      .where(eq(shiftSwaps.id, row.id))
-      .returning();
-    if (!updated) throw new BadRequestException("could not record your decision");
+      const [saved] = await tx
+        .update(shiftSwaps)
+        .set({
+          targetDecision: input.decision === "accept" ? "accepted" : "declined",
+          targetDecidedAt: new Date(),
+          status: input.decision === "accept" ? "pending" : "rejected",
+          decisionNote: input.note?.trim() || row.decisionNote,
+        })
+        .where(eq(shiftSwaps.id, row.id))
+        .returning();
+      if (!saved) throw new BadRequestException("could not record your decision");
+      return saved;
+    });
 
     await this.audit.record({
       tenantId: auth.tenantId,
       actorId: auth.userId,
       action: `shift_swap.target_${input.decision}`,
-      resource: `shift_swap:${row.id}`,
+      resource: `shift_swap:${updated.id}`,
       detail: { decision: input.decision, channel },
     });
 
-    return this.toView(updated, auth, row.requesterId === employee.id);
+    const [reqUser] = await this.db
+      .select({ email: users.email })
+      .from(employees)
+      .innerJoin(users, eq(users.id, employees.userId))
+      .where(eq(employees.id, updated.requesterId))
+      .limit(1);
+    if (reqUser?.email) {
+      void this.mail.sendMail({
+        to: reqUser.email,
+        subject: `Shift swap ${updated.targetDecision} by ${employee.fullName}`,
+        text: `${employee.fullName} ${updated.targetDecision} your shift swap for ${updated.requesterDate}.`,
+      });
+    }
+
+    return this.toView(updated, auth, updated.requesterId === employee.id);
   }
 
   async decide(
@@ -218,7 +312,10 @@ export class ShiftSwapService {
     channel: "step-up" | "portal" = "step-up",
   ): Promise<ShiftSwapView> {
     const approver = await this.requireEmployee(auth);
-    if (channel === "portal" && (!input.note || input.note.trim().length < 5)) {
+    if (channel === "step-up") {
+      const action = this.requireAction(auth, ProtectedAction.SHIFT_SWAP_SUBMIT);
+      await this.consumeProof(auth, action.jti);
+    } else if (!input.note || input.note.trim().length < 5) {
       throw new BadRequestException(
         "a note (at least 5 characters) is required when deciding from the portal",
       );
@@ -240,6 +337,21 @@ export class ShiftSwapService {
       }
       if (row.requesterId === approver.id || row.targetId === approver.id) {
         throw new ForbiddenException("HR must decide the swap, not the two parties in it");
+      }
+      const isHr = auth.roles.some((role) => HR_ROLES.has(role));
+      if (!isHr) {
+        const parties = await tx
+          .select({ id: employees.id, managerId: employees.managerId })
+          .from(employees)
+          .where(
+            and(
+              eq(employees.tenantId, auth.tenantId),
+              or(eq(employees.id, row.requesterId), eq(employees.id, row.targetId))!,
+            ),
+          );
+        if (!parties.some((p) => p.managerId === approver.id)) {
+          throw new ForbiddenException("neither party reports to you");
+        }
       }
 
       if (input.decision === "approve") {
@@ -283,7 +395,7 @@ export class ShiftSwapService {
           row.requesterDate,
           requesterShift,
           `Swap approved (${row.id.slice(0, 8)})`,
-          approver.id,
+          auth.userId,
         );
         await this.writeOverride(
           tx,
@@ -292,7 +404,7 @@ export class ShiftSwapService {
           row.requesterDate,
           row.targetDate ? targetShiftOnRequesterDate : null,
           `Swap approved (${row.id.slice(0, 8)})`,
-          approver.id,
+          auth.userId,
         );
         if (row.targetDate) {
           const targetShift = await this.shiftForEmployeeOn(
@@ -308,7 +420,7 @@ export class ShiftSwapService {
             row.targetDate,
             targetShift,
             `Swap approved (${row.id.slice(0, 8)})`,
-            approver.id,
+            auth.userId,
           );
           const requesterShiftOnTargetDate = await this.shiftForEmployeeOn(
             tx,
@@ -323,7 +435,7 @@ export class ShiftSwapService {
             row.targetDate,
             requesterShiftOnTargetDate,
             `Swap approved (${row.id.slice(0, 8)})`,
-            approver.id,
+            auth.userId,
           );
         }
       }
@@ -355,6 +467,21 @@ export class ShiftSwapService {
         targetDate: result.targetDate,
       },
     });
+
+    const partyRows = await this.db
+      .select({ email: users.email })
+      .from(employees)
+      .innerJoin(users, eq(users.id, employees.userId))
+      .where(or(eq(employees.id, result.requesterId), eq(employees.id, result.targetId))!);
+    for (const party of partyRows) {
+      if (party.email) {
+        void this.mail.sendMail({
+          to: party.email,
+          subject: `Shift swap ${result.status} (${result.requesterDate})`,
+          text: `Your shift swap for ${result.requesterDate} was ${result.status}.\n${input.note ? `Note: ${input.note}` : ""}`,
+        });
+      }
+    }
 
     return this.toView(result, auth, false);
   }
@@ -433,9 +560,9 @@ export class ShiftSwapService {
     return proof;
   }
 
-  private async requireEmployee(
+  private async findEmployee(
     auth: AuthContext,
-  ): Promise<{ id: string; userId: string; fullName: string }> {
+  ): Promise<{ id: string; userId: string; fullName: string } | null> {
     const [employee] = await this.db
       .select({
         id: employees.id,
@@ -447,6 +574,13 @@ export class ShiftSwapService {
       .innerJoin(users, eq(users.id, employees.userId))
       .where(and(eq(employees.userId, auth.userId), eq(employees.tenantId, auth.tenantId)))
       .limit(1);
+    return employee ?? null;
+  }
+
+  private async requireEmployee(
+    auth: AuthContext,
+  ): Promise<{ id: string; userId: string; fullName: string }> {
+    const employee = await this.findEmployee(auth);
     if (!employee) {
       throw new ForbiddenException("no employee record is linked to this account");
     }
@@ -468,10 +602,31 @@ export class ShiftSwapService {
     row: SwapRow,
     auth: AuthContext,
     ownedByCaller: boolean,
+    reportIds?: Set<string>,
   ): Promise<ShiftSwapView> {
     const names = await this.namesFor(auth.tenantId, [row.requesterId, row.targetId]);
-    const me = await this.requireEmployee(auth);
+    const me = await this.findEmployee(auth);
+    const meId = me?.id ?? null;
     const isHr = auth.roles.some((role) => HR_ROLES.has(role));
+    const isManager = auth.roles.includes("manager");
+
+    let isPartyManager = false;
+    if (isManager && !isHr && meId) {
+      if (reportIds) {
+        isPartyManager = reportIds.has(row.requesterId) || reportIds.has(row.targetId);
+      } else {
+        const parties = await this.db
+          .select({ managerId: employees.managerId })
+          .from(employees)
+          .where(
+            and(
+              eq(employees.tenantId, auth.tenantId),
+              or(eq(employees.id, row.requesterId), eq(employees.id, row.targetId))!,
+            ),
+          );
+        isPartyManager = parties.some((p) => p.managerId === meId);
+      }
+    }
 
     return {
       id: row.id,
@@ -489,13 +644,16 @@ export class ShiftSwapService {
       decidedAt: row.decidedAt?.toISOString() ?? null,
       decisionNote: row.decisionNote,
       canAcceptDecline:
-        row.status === "pending" && row.targetDecision === "pending" && row.targetId === me.id,
+        Boolean(meId) &&
+        row.status === "pending" &&
+        row.targetDecision === "pending" &&
+        row.targetId === meId,
       canDecide:
         row.status === "pending" &&
         row.targetDecision === "accepted" &&
-        isHr &&
-        row.requesterId !== me.id &&
-        row.targetId !== me.id,
+        row.requesterId !== meId &&
+        row.targetId !== meId &&
+        (isHr || isPartyManager),
       canCancel: ownedByCaller && row.status === "pending" && row.targetDecision === "pending",
     };
   }

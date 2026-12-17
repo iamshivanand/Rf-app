@@ -18,6 +18,14 @@ import { type StoredSession, sessionStore } from "./session";
 
 export type AuthStatus = "loading" | "signed_out" | "locked" | "signed_in";
 
+const SELF_SERVICE_ROLES = new Set(["employee", "manager", "hr_exec", "hr_admin", "super_admin"]);
+
+export function hasSelfServiceAccess(me: MeResponse | null): boolean {
+  return (
+    me !== null && me.employee !== null && me.roles.some((role) => SELF_SERVICE_ROLES.has(role))
+  );
+}
+
 export interface AuthState {
   status: AuthStatus;
   me: MeResponse | null;
@@ -66,6 +74,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // re-created on every token rotation.
   const sessionRef = useRef<StoredSession | null>(null);
   sessionRef.current = session;
+  const refreshPromiseRef = useRef<Promise<StoredSession> | null>(null);
 
   const persistPair = useCallback(async (pair: TokenPair): Promise<StoredSession> => {
     const stored: StoredSession = {
@@ -98,13 +107,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       setMe(profile);
 
-      try {
-        const registered = await ensureRegisteredDevice(active.accessToken, profile.user.id);
-        setDevice(registered);
-        setDeviceError(null);
-      } catch (error) {
+      if (hasSelfServiceAccess(profile)) {
+        try {
+          const registered = await ensureRegisteredDevice(active.accessToken, profile.user.id);
+          setDevice(registered);
+          setDeviceError(null);
+        } catch (error) {
+          setDevice(null);
+          setDeviceError(messageOf(error));
+        }
+      } else {
         setDevice(null);
-        setDeviceError(messageOf(error));
+        setDeviceError(null);
       }
 
       return active;
@@ -219,6 +233,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadIdentity]);
 
   const signOut = useCallback(async () => {
+    const refreshToken = sessionRef.current?.refreshToken;
+    if (refreshToken) {
+      await api.logout({ refreshToken }).catch(() => undefined);
+    }
     await sessionStore.clear();
     setSession(null);
     setMe(null);
@@ -227,8 +245,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const lock = useCallback(() => {
+    if (!biometrics.available) return;
     setStatus((current) => (current === "signed_in" ? "locked" : current));
-  }, []);
+  }, [biometrics.available]);
 
   const getAccessToken = useCallback(async (): Promise<string> => {
     const current = sessionRef.current;
@@ -239,11 +258,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (stillFresh) return current.accessToken;
 
     try {
-      const pair = await api.refresh({ refreshToken: current.refreshToken });
-      const next = await persistPair(pair);
+      if (!refreshPromiseRef.current) {
+        refreshPromiseRef.current = api
+          .refresh({ refreshToken: current.refreshToken })
+          .then((pair) => persistPair(pair))
+          .finally(() => {
+            refreshPromiseRef.current = null;
+          });
+      }
+      const next = await refreshPromiseRef.current;
       return next.accessToken;
     } catch (error) {
-      await signOut();
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+        await signOut();
+      }
       throw error;
     }
   }, [persistPair, signOut]);

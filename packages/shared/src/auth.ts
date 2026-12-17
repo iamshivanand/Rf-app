@@ -109,6 +109,29 @@ export const LoginRequest = z.object({
 
 export type LoginRequest = z.infer<typeof LoginRequest>;
 
+export const ForgotPasswordRequest = z.object({
+  email: z.string().email(),
+  tenantSlug: z.string().min(1).max(64).optional(),
+});
+
+export type ForgotPasswordRequest = z.infer<typeof ForgotPasswordRequest>;
+
+export const ResetPasswordRequest = z.object({
+  email: z.string().email(),
+  code: z.string().min(6).max(64),
+  newPassword: z.string().min(8).max(256),
+  tenantSlug: z.string().min(1).max(64).optional(),
+});
+
+export type ResetPasswordRequest = z.infer<typeof ResetPasswordRequest>;
+
+export const ChangePasswordRequest = z.object({
+  currentPassword: z.string().min(1).max(256),
+  newPassword: z.string().min(8).max(256),
+});
+
+export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequest>;
+
 export const TokenPair = z.object({
   accessToken: z.string(),
   refreshToken: z.string(),
@@ -127,13 +150,18 @@ export type RefreshRequest = z.infer<typeof RefreshRequest>;
 
 export const ACTION_HEADER = "x-action-token" as const;
 
+export const AttestationLevel = z.enum(["strongbox", "tee", "software", "none", "invalid"]);
+export type AttestationLevel = z.infer<typeof AttestationLevel>;
+
 export const DeviceRegisterRequest = z.object({
-  /** EC P-256 public key exported from the Android Keystore. */
+  /** Device platform. */
+  platform: z.enum(["android", "ios"]).default("android"),
+  /** EC P-256 public key exported from the Android Keystore / iOS Secure Enclave. */
   publicKeyJwk: z.record(z.string(), z.unknown()),
   /** Android Key Attestation certificate chain, base64 DER, leaf first. */
   keyAttestationChain: z.array(z.string()).nullish(),
   hardwareBacked: z.boolean().default(false),
-  playIntegrityToken: z.string().nullish(),
+  playIntegrityToken: z.string().min(10).max(16_384).nullish(),
 });
 
 export type DeviceRegisterRequest = z.infer<typeof DeviceRegisterRequest>;

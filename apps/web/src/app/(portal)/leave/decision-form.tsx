@@ -7,7 +7,13 @@ import { decideLeave } from "./actions";
  * Approve/reject controls for one pending request, shown only to roles with
  * the LEAVE_APPROVE permission. The note is mandatory on the server too.
  */
-export function DecisionForm({ requestId }: { requestId: string }) {
+export function DecisionForm({
+  requestId,
+  onDecided,
+}: {
+  requestId: string;
+  onDecided?: (summary: string) => void;
+}) {
   const [note, setNote] = useState("");
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -18,7 +24,9 @@ export function DecisionForm({ requestId }: { requestId: string }) {
     startTransition(async () => {
       const result = await decideLeave(requestId, decision, note);
       if (result.ok) {
-        setDone(decision === "approve" ? "Approved" : "Rejected");
+        const label = decision === "approve" ? "Approved" : "Rejected";
+        setDone(label);
+        onDecided?.(decision === "approve" ? "Leave request approved." : "Leave request rejected.");
       } else {
         setError(result.message ?? "The decision was not recorded.");
       }

@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { canonicalJson, sha256Hex } from "@rfapp/crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { type Database, DB } from "../../db/db.module.js";
 import { auditLog, employees } from "../../db/schema.js";
 
@@ -94,5 +94,61 @@ export class AuditService {
       hash: entry.hash,
       createdAt: entry.createdAt.toISOString(),
     }));
+  }
+
+  /**
+   * Re-walk the tenant's entire audit log in chronological order and verify
+   * every prevHash link and SHA-256 payload digest.
+   */
+  async verifyChain(tenantId: string): Promise<{
+    valid: boolean;
+    checked: number;
+    brokenAtId: string | null;
+    headHash: string | null;
+  }> {
+    const rows = await this.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.tenantId, tenantId))
+      .orderBy(asc(auditLog.createdAt), asc(auditLog.id));
+
+    let expectedPrev: string | null = null;
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index]!;
+      if (row.prevHash !== expectedPrev) {
+        return {
+          valid: false,
+          checked: index + 1,
+          brokenAtId: row.id,
+          headHash: expectedPrev,
+        };
+      }
+      const computed = sha256Hex(
+        canonicalJson({
+          tenantId: row.tenantId,
+          actorId: row.actorId,
+          action: row.action,
+          resource: row.resource,
+          detail: row.detail,
+          prevHash: row.prevHash,
+        }),
+      );
+      if (computed !== row.hash) {
+        return {
+          valid: false,
+          checked: index + 1,
+          brokenAtId: row.id,
+          headHash: expectedPrev,
+        };
+      }
+      expectedPrev = row.hash;
+    }
+
+    return {
+      valid: true,
+      checked: rows.length,
+      brokenAtId: null,
+      headHash: expectedPrev,
+    };
   }
 }

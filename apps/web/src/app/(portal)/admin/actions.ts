@@ -16,7 +16,12 @@ export interface InviteResult {
 const ACCESS_ROLES: Record<string, string[]> = {
   employee: ["employee"],
   manager: ["employee", "manager"],
+  hr_exec: ["employee", "hr_exec"],
   hr_admin: ["employee", "hr_admin"],
+  regional_director: ["regional_director"],
+  payroll: ["payroll"],
+  auditor: ["auditor"],
+  super_admin: ["employee", "manager", "super_admin"],
 };
 
 function errorMessage(data: unknown, fallback: string): string {
@@ -39,6 +44,7 @@ export async function createEmployee(
   const email = String(formData.get("email") ?? "").trim();
   const employeeCode = String(formData.get("employeeCode") ?? "").trim();
   const siteId = String(formData.get("siteId") ?? "").trim() || null;
+  const managerId = String(formData.get("managerId") ?? "").trim() || null;
   const access = String(formData.get("access") ?? "employee");
 
   if (!fullName || !email || !employeeCode) {
@@ -54,6 +60,7 @@ export async function createEmployee(
         email,
         employeeCode,
         siteId,
+        managerId,
         roles: ACCESS_ROLES[access] ?? ACCESS_ROLES.employee,
       }),
     },
@@ -78,7 +85,11 @@ export async function reissueInvite(employeeId: string): Promise<InviteResult> {
   const token = await getAccessToken();
   if (!token) return { ok: false, message: "Your session expired. Sign in again." };
 
-  const response = await apiFetch(`/employees/${employeeId}/invite`, { method: "POST" }, token);
+  const response = await apiFetch(
+    `/employees/${encodeURIComponent(employeeId)}/invite`,
+    { method: "POST" },
+    token,
+  );
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -100,7 +111,7 @@ export async function reissueInvite(employeeId: string): Promise<InviteResult> {
  */
 export async function updateEmployee(
   employeeId: string,
-  input: { fullName: string; siteId: string | null; access?: string },
+  input: { fullName: string; siteId: string | null; managerId?: string | null; access?: string },
 ): Promise<InviteResult> {
   const token = await getAccessToken();
   if (!token) return { ok: false, message: "Your session expired. Sign in again." };
@@ -109,12 +120,15 @@ export async function updateEmployee(
   if (!fullName) return { ok: false, message: "Full name cannot be empty." };
 
   const body: Record<string, unknown> = { fullName, siteId: input.siteId };
+  if (input.managerId !== undefined) {
+    body.managerId = input.managerId;
+  }
   if (input.access) {
     body.roles = ACCESS_ROLES[input.access] ?? ACCESS_ROLES.employee;
   }
 
   const response = await apiFetch(
-    `/employees/${employeeId}`,
+    `/employees/${encodeURIComponent(employeeId)}`,
     { method: "PATCH", body: JSON.stringify(body) },
     token,
   );
@@ -128,6 +142,40 @@ export async function updateEmployee(
   return { ok: true, employeeName: data.fullName ?? "Employee" };
 }
 
+export async function resetEmployeeFace(employeeId: string): Promise<InviteResult> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, message: "Your session expired. Sign in again." };
+
+  const response = await apiFetch(
+    `/employees/${encodeURIComponent(employeeId)}/reset-face`,
+    { method: "POST" },
+    token,
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { ok: false, message: errorMessage(data, "Could not reset face template.") };
+  }
+  revalidatePath("/admin");
+  return { ok: true, employeeName: data.fullName ?? "Employee" };
+}
+
+export async function revokeEmployeeDevices(employeeId: string): Promise<InviteResult> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, message: "Your session expired. Sign in again." };
+
+  const response = await apiFetch(
+    `/employees/${encodeURIComponent(employeeId)}/revoke-devices`,
+    { method: "POST" },
+    token,
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { ok: false, message: errorMessage(data, "Could not revoke devices.") };
+  }
+  revalidatePath("/admin");
+  return { ok: true, employeeName: data.fullName ?? "Employee" };
+}
+
 /**
  * Soft-remove an employee: their account can no longer sign in, devices and
  * face template are deactivated, and the attendance/leave history is kept.
@@ -137,7 +185,11 @@ export async function removeEmployee(employeeId: string): Promise<InviteResult> 
   const token = await getAccessToken();
   if (!token) return { ok: false, message: "Your session expired. Sign in again." };
 
-  const response = await apiFetch(`/employees/${employeeId}`, { method: "DELETE" }, token);
+  const response = await apiFetch(
+    `/employees/${encodeURIComponent(employeeId)}`,
+    { method: "DELETE" },
+    token,
+  );
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -195,7 +247,7 @@ export async function updateSite(siteId: string, input: SiteInput): Promise<Acti
   if (!token) return { ok: false, message: "Your session expired. Sign in again." };
 
   const response = await apiFetch(
-    `/sites/${siteId}`,
+    `/sites/${encodeURIComponent(siteId)}`,
     {
       method: "PATCH",
       body: JSON.stringify({
@@ -222,6 +274,8 @@ export interface AttendanceSettingsInput {
   enabled: boolean;
   time: string;
   timeZone: string;
+  overtimeMode?: "daily" | "weekly";
+  overtimeWeeklyCapMinutes?: number;
 }
 
 /** Save the tenant's auto punch-out time. */

@@ -89,6 +89,26 @@ export class AdminController {
     return this.admin.reissueInvite(auth, params.id);
   }
 
+  @Post("employees/:id/reset-face")
+  @RequirePermission(Permission.EMPLOYEE_WRITE)
+  @ApiOperation({ summary: "Reset an employee's active face template so they can re-enrol." })
+  resetFace(
+    @CurrentAuth() auth: AuthContext,
+    @Param(new ZodPipe(EmployeeParams)) params: { id: string },
+  ) {
+    return this.admin.resetFace(auth, params.id);
+  }
+
+  @Post("employees/:id/revoke-devices")
+  @RequirePermission(Permission.EMPLOYEE_WRITE)
+  @ApiOperation({ summary: "Revoke all registered device keys for an employee." })
+  revokeDevices(
+    @CurrentAuth() auth: AuthContext,
+    @Param(new ZodPipe(EmployeeParams)) params: { id: string },
+  ) {
+    return this.admin.revokeDevices(auth, params.id);
+  }
+
   @Delete("employees/:id")
   @RequirePermission(Permission.EMPLOYEE_WRITE)
   @ApiOperation({

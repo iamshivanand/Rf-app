@@ -671,12 +671,70 @@ export const payrollEntries = pgTable(
     eventCount: integer("event_count").notNull().default(0),
     firstIn: timestamp("first_in", { withTimezone: true }),
     lastOut: timestamp("last_out", { withTimezone: true }),
+    grossEarnings: numeric("gross_earnings", { precision: 12, scale: 2 }).notNull().default("0"),
+    basicEarned: numeric("basic_earned", { precision: 12, scale: 2 }).notNull().default("0"),
+    hraEarned: numeric("hra_earned", { precision: 12, scale: 2 }).notNull().default("0"),
+    allowancesEarned: numeric("allowances_earned", { precision: 12, scale: 2 })
+      .notNull()
+      .default("0"),
+    overtimePay: numeric("overtime_pay", { precision: 12, scale: 2 }).notNull().default("0"),
+    lopDeduction: numeric("lop_deduction", { precision: 12, scale: 2 }).notNull().default("0"),
+    pfEmployee: numeric("pf_employee", { precision: 12, scale: 2 }).notNull().default("0"),
+    pfEmployer: numeric("pf_employer", { precision: 12, scale: 2 }).notNull().default("0"),
+    esiEmployee: numeric("esi_employee", { precision: 12, scale: 2 }).notNull().default("0"),
+    esiEmployer: numeric("esi_employer", { precision: 12, scale: 2 }).notNull().default("0"),
+    professionalTax: numeric("professional_tax", { precision: 12, scale: 2 })
+      .notNull()
+      .default("0"),
+    tds: numeric("tds", { precision: 12, scale: 2 }).notNull().default("0"),
+    totalDeductions: numeric("total_deductions", { precision: 12, scale: 2 })
+      .notNull()
+      .default("0"),
+    netPay: numeric("net_pay", { precision: 12, scale: 2 }).notNull().default("0"),
+    bankAccountNumber: text("bank_account_number"),
+    bankIfsc: text("bank_ifsc"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     uniqueIndex("payroll_entries_period_employee_uq").on(table.periodId, table.employeeId),
     index("payroll_entries_period_idx").on(table.tenantId, table.periodId),
   ],
+);
+
+export const salaryStructures = pgTable(
+  "salary_structures",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    employeeId: uuid("employee_id")
+      .notNull()
+      .references(() => employees.id, { onDelete: "cascade" }),
+    effectiveFrom: date("effective_from").notNull().default("2020-01-01"),
+    basicMonthly: numeric("basic_monthly", { precision: 12, scale: 2 }).notNull().default("0"),
+    hraMonthly: numeric("hra_monthly", { precision: 12, scale: 2 }).notNull().default("0"),
+    specialAllowanceMonthly: numeric("special_allowance_monthly", { precision: 12, scale: 2 })
+      .notNull()
+      .default("0"),
+    otherAllowanceMonthly: numeric("other_allowance_monthly", { precision: 12, scale: 2 })
+      .notNull()
+      .default("0"),
+    pfApplicable: boolean("pf_applicable").notNull().default(true),
+    pfWageCap: boolean("pf_wage_cap").notNull().default(true),
+    esiApplicable: boolean("esi_applicable").notNull().default(true),
+    ptApplicable: boolean("pt_applicable").notNull().default(true),
+    tdsMonthlyOverride: numeric("tds_monthly_override", { precision: 12, scale: 2 }),
+    overtimeHourlyRate: numeric("overtime_hourly_rate", { precision: 10, scale: 2 }),
+    bankAccountNumber: text("bank_account_number"),
+    bankIfsc: text("bank_ifsc"),
+    bankName: text("bank_name"),
+    pan: text("pan"),
+    uan: text("uan"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: uuid("updated_by").references(() => users.id),
+  },
+  (table) => [uniqueIndex("salary_structures_tenant_emp_uq").on(table.tenantId, table.employeeId)],
 );
 
 export const auditLog = pgTable(
@@ -713,6 +771,7 @@ export const schema = {
   leaveRequests,
   payrollPeriods,
   payrollEntries,
+  salaryStructures,
   auditLog,
 };
 

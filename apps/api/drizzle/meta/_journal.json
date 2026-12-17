@@ -85,6 +85,13 @@
       "when": 1796429450290,
       "tag": "0011_daffy_nightcrawler",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797508453411,
+      "tag": "0012_wandering_lucky_pierre",
+      "breakpoints": true
     }
   ]
 }

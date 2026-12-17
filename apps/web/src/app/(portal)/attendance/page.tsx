@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, fetchMe } from "@/lib/api";
 import { getAccessToken } from "@/lib/session";
 
 interface AttendanceEvent {
@@ -25,6 +25,23 @@ function formatTime(value: string): string {
 export default async function AttendancePage() {
   const token = await getAccessToken();
   if (!token) redirect("/login");
+
+  const meResponse = await fetchMe(token);
+  if (meResponse.status === 401) redirect("/login");
+  if (!meResponse.ok) throw new Error("Could not load profile");
+  const me = (await meResponse.json()) as { roles: string[]; employee: unknown };
+  const canReadSelf =
+    me.employee !== null &&
+    me.roles.some((r) => ["employee", "manager", "hr_exec", "hr_admin", "super_admin"].includes(r));
+
+  if (!canReadSelf) {
+    return (
+      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-sm text-slate-400">
+        Personal attendance history is only available for employee accounts. Use Team attendance or
+        Attendance register for oversight.
+      </div>
+    );
+  }
 
   const response = await apiFetch("/attendance/me?limit=100", undefined, token);
   if (response.status === 401) redirect("/login");
@@ -70,6 +87,10 @@ export default async function AttendancePage() {
                     ) : event.source === "auto_punch_out" ? (
                       <p className="mt-1 max-w-xs text-xs text-sky-300/90">
                         Auto punch-out at the office closing time
+                      </p>
+                    ) : event.source === "regularisation" ? (
+                      <p className="mt-1 max-w-xs text-xs text-indigo-300/90">
+                        {event.manualReason ?? "Approved attendance regularisation"}
                       </p>
                     ) : null}
                   </td>

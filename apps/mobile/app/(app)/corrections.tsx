@@ -8,6 +8,8 @@ import * as Crypto from "expo-crypto";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from "react-native";
+import { DatePickerField, TimePickerField } from "@/components/date-time-picker";
+import { presentError, useNotifications } from "@/components/notifications";
 import {
   Card,
   EmptyState,
@@ -18,7 +20,7 @@ import {
   SectionTitle,
 } from "@/components/ui";
 import { api } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { hasSelfServiceAccess, useAuth } from "@/lib/auth";
 import { runStepUp, STEP_UP_LABELS, type StepUpStage } from "@/lib/stepup";
 import { radius, spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
@@ -55,8 +57,10 @@ function formatWindow(request: RegularisationView): string {
 
 export default function CorrectionsScreen() {
   const auth = useAuth();
+  const notifications = useNotifications();
   const { colors, styles } = useThemedStyles(createStyles);
   const roles = auth.me?.roles ?? [];
+  const isEmployee = hasSelfServiceAccess(auth.me);
   const canApprove = roles.some((role) => APPROVER_ROLES.has(role));
 
   const [mine, setMine] = useState<RegularisationView[]>([]);
@@ -77,18 +81,20 @@ export default function CorrectionsScreen() {
     try {
       const token = await auth.getAccessToken();
       const [nextMine, nextPending] = await Promise.all([
-        api.myRegularisations(token, 50),
+        isEmployee ? api.myRegularisations(token, 50) : Promise.resolve([]),
         canApprove ? api.pendingRegularisations(token) : Promise.resolve([]),
       ]);
       setMine(nextMine);
       setPending(nextPending);
       setError(null);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load corrections.");
+      const msg = caught instanceof Error ? caught.message : "Could not load corrections.";
+      setError(msg);
+      notifications.notify({ tone: "error", title: "Could not load corrections", message: msg });
     } finally {
       setLoading(false);
     }
-  }, [auth, canApprove]);
+  }, [auth, canApprove, isEmployee, notifications]);
 
   useFocusEffect(
     useCallback(() => {
@@ -101,29 +107,41 @@ export default function CorrectionsScreen() {
     setNotice(null);
 
     if (!isDate(workDate)) {
-      setError("Enter the date as YYYY-MM-DD.");
+      const msg = "Enter the date as YYYY-MM-DD.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Invalid date", message: msg });
       return;
     }
     const hasIn = inTime.trim().length > 0;
     const hasOut = outTime.trim().length > 0;
     if (!hasIn && !hasOut) {
-      setError("Give an in time, an out time, or both.");
+      const msg = "Give an in time, an out time, or both.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Time required", message: msg });
       return;
     }
     if (hasIn && !isClock(inTime)) {
-      setError("The in time must be HH:MM (24-hour), e.g. 09:05.");
+      const msg = "The in time must be HH:MM (24-hour), e.g. 09:05.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Invalid in time", message: msg });
       return;
     }
     if (hasOut && !isClock(outTime)) {
-      setError("The out time must be HH:MM (24-hour), e.g. 18:10.");
+      const msg = "The out time must be HH:MM (24-hour), e.g. 18:10.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Invalid out time", message: msg });
       return;
     }
     if (reason.trim().length < 5) {
-      setError("Explain briefly what happened (at least 5 characters).");
+      const msg = "Explain briefly what happened (at least 5 characters).";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Reason required", message: msg });
       return;
     }
     if (!auth.device) {
-      setError("This phone is not registered yet. Repair the device binding on the Punch tab.");
+      const msg = "This phone is not registered yet. Repair the device binding on the Punch tab.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Device not registered", message: msg });
       return;
     }
 
@@ -146,11 +164,17 @@ export default function CorrectionsScreen() {
         onStage: setStage,
         apply: (actionToken) => api.submitRegularisation(token, actionToken, body),
       });
-      setNotice(`Correction submitted for ${created.workDate}; waiting for approval.`);
+      const msg = `Correction submitted for ${created.workDate}; waiting for approval.`;
+      setNotice(msg);
+      notifications.notify({ tone: "success", title: "Correction submitted", message: msg });
       setReason("");
       await load();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not submit the correction.");
+      const classified = presentError(notifications, caught, {
+        fallbackTitle: "Correction not submitted",
+        onRetry: () => void submit(),
+      });
+      setError(classified.message);
     } finally {
       setStage(null);
       setBusy(null);
@@ -173,10 +197,18 @@ export default function CorrectionsScreen() {
         onStage: setStage,
         apply: (actionToken) => api.decideRegularisation(token, actionToken, body),
       });
-      setNotice(decision === "approve" ? "Correction approved." : "Correction rejected.");
+      const msg = decision === "approve" ? "Correction approved." : "Correction rejected.";
+      setNotice(msg);
+      notifications.notify({
+        tone: decision === "approve" ? "success" : "info",
+        title: msg,
+      });
       await load();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not record the decision.");
+      const classified = presentError(notifications, caught, {
+        fallbackTitle: "Decision not recorded",
+      });
+      setError(classified.message);
     } finally {
       setStage(null);
       setBusy(null);
@@ -197,75 +229,66 @@ export default function CorrectionsScreen() {
 
       {loading ? <ActivityIndicator color={colors.accent} /> : null}
 
-      <Card>
-        <SectionTitle hint="AAL2">Request a correction</SectionTitle>
+      {isEmployee ? (
+        <Card>
+          <SectionTitle hint="AAL2">Request a correction</SectionTitle>
 
-        <View style={styles.row}>
-          <View style={styles.field}>
-            <Text style={styles.label}>Date</Text>
-            <TextInput
+          <View style={styles.row}>
+            <DatePickerField
+              label="Date"
               value={workDate}
-              onChangeText={setWorkDate}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={colors.faint}
-              style={styles.input}
-              autoCapitalize="none"
-              editable={!working}
+              onChange={setWorkDate}
+              disabled={working}
             />
-          </View>
-          <View style={styles.field}>
-            <Text style={styles.label}>In (HH:MM)</Text>
-            <TextInput
+            <TimePickerField
+              label="In time"
               value={inTime}
-              onChangeText={setInTime}
-              placeholder="09:05"
-              placeholderTextColor={colors.faint}
-              style={styles.input}
-              autoCapitalize="none"
-              editable={!working}
+              onChange={setInTime}
+              disabled={working}
             />
-          </View>
-          <View style={styles.field}>
-            <Text style={styles.label}>Out (HH:MM)</Text>
-            <TextInput
+            <TimePickerField
+              label="Out time"
               value={outTime}
-              onChangeText={setOutTime}
-              placeholder="18:10"
+              onChange={setOutTime}
+              disabled={working}
+            />
+          </View>
+
+          <View style={styles.field}>
+            <Text style={styles.label}>What happened</Text>
+            <TextInput
+              value={reason}
+              onChangeText={setReason}
+              placeholder="e.g. Phone battery died mid-day"
               placeholderTextColor={colors.faint}
-              style={styles.input}
-              autoCapitalize="none"
+              style={[styles.input, styles.reasonInput]}
+              multiline
               editable={!working}
             />
           </View>
-        </View>
 
-        <View style={styles.field}>
-          <Text style={styles.label}>What happened</Text>
-          <TextInput
-            value={reason}
-            onChangeText={setReason}
-            placeholder="e.g. Phone battery died mid-day"
-            placeholderTextColor={colors.faint}
-            style={[styles.input, styles.reasonInput]}
-            multiline
-            editable={!working}
+          <PrimaryButton
+            label={
+              busy === "submit"
+                ? stage
+                  ? STEP_UP_LABELS[stage]
+                  : "Submitting…"
+                : "Submit correction"
+            }
+            onPress={submit}
+            busy={busy === "submit"}
+            disabled={working || !auth.device}
           />
-        </View>
-
-        <PrimaryButton
-          label={
-            busy === "submit"
-              ? stage
-                ? STEP_UP_LABELS[stage]
-                : "Submitting…"
-              : "Submit correction"
-          }
-          onPress={submit}
-          busy={busy === "submit"}
-          disabled={working || !auth.device}
-        />
-        <Text style={styles.hint}>Leave a time field empty when only one punch is missing.</Text>
-      </Card>
+          <Text style={styles.hint}>Leave a time field empty when only one punch is missing.</Text>
+        </Card>
+      ) : !canApprove ? (
+        <Card>
+          <EmptyState
+            title="Oversight account"
+            body="This role does not hold an employee profile or submit attendance corrections."
+          />
+        </Card>
+      ) : null}
 
       {stage ? (
         <Card>
@@ -286,29 +309,31 @@ export default function CorrectionsScreen() {
 
       {notice ? <Text style={styles.notice}>{notice}</Text> : null}
 
-      <Card>
-        <SectionTitle hint={`${mine.length}`}>My corrections</SectionTitle>
-        {mine.length === 0 && !loading ? (
-          <EmptyState
-            title="No corrections yet"
-            body="When a punch is missed, request a correction here and your manager or HR will review it."
-          />
-        ) : (
-          mine.map((request) => (
-            <View key={request.id} style={styles.requestRow}>
-              <View style={styles.requestTop}>
-                <Text style={styles.requestDate}>{request.workDate}</Text>
-                <Pill label={request.status} tone={statusTone(request.status)} />
+      {isEmployee ? (
+        <Card>
+          <SectionTitle hint={`${mine.length}`}>My corrections</SectionTitle>
+          {mine.length === 0 && !loading ? (
+            <EmptyState
+              title="No corrections yet"
+              body="When a punch is missed, request a correction here and your manager or HR will review it."
+            />
+          ) : (
+            mine.map((request) => (
+              <View key={request.id} style={styles.requestRow}>
+                <View style={styles.requestTop}>
+                  <Text style={styles.requestDate}>{request.workDate}</Text>
+                  <Pill label={request.status} tone={statusTone(request.status)} />
+                </View>
+                <Text style={styles.requestMeta}>{formatWindow(request)}</Text>
+                <Text style={styles.requestReason}>{request.reason}</Text>
+                {request.decisionNote ? (
+                  <Text style={styles.requestReason}>Note: {request.decisionNote}</Text>
+                ) : null}
               </View>
-              <Text style={styles.requestMeta}>{formatWindow(request)}</Text>
-              <Text style={styles.requestReason}>{request.reason}</Text>
-              {request.decisionNote ? (
-                <Text style={styles.requestReason}>Note: {request.decisionNote}</Text>
-              ) : null}
-            </View>
-          ))
-        )}
-      </Card>
+            ))
+          )}
+        </Card>
+      ) : null}
 
       {canApprove ? (
         <Card>

@@ -44,175 +44,200 @@ export class AccrualService {
   ) {}
 
   async runMonthly(tenantId: string, period: string): Promise<number> {
-    const inserted = await this.db
-      .insert(leaveAccrualRuns)
-      .values({ tenantId, kind: "monthly", period })
-      .onConflictDoNothing()
-      .returning({ id: leaveAccrualRuns.id });
-    if (inserted.length === 0) return 0; // already run for this period
+    const result = await this.db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(leaveAccrualRuns)
+        .values({ tenantId, kind: "monthly", period })
+        .onConflictDoNothing()
+        .returning({ id: leaveAccrualRuns.id });
+      if (inserted.length === 0) return null; // already run for this period
 
-    const accruals = await this.db
-      .select({
-        typeId: leaveTypes.id,
-        accrualDays: leaveTypes.accrualDays,
-      })
-      .from(leaveTypes)
-      .where(
-        and(
-          eq(leaveTypes.tenantId, tenantId),
-          eq(leaveTypes.active, true),
-          eq(leaveTypes.accrualFrequency, "monthly"),
-        ),
-      );
-    if (accruals.length === 0) return 0;
+      const accruals = await tx
+        .select({
+          typeId: leaveTypes.id,
+          accrualDays: leaveTypes.accrualDays,
+        })
+        .from(leaveTypes)
+        .where(
+          and(
+            eq(leaveTypes.tenantId, tenantId),
+            eq(leaveTypes.active, true),
+            eq(leaveTypes.accrualFrequency, "monthly"),
+          ),
+        );
+      if (accruals.length === 0) return { employees: 0, touched: 0 };
 
-    const staff = await this.db
-      .select({ id: employees.id })
-      .from(employees)
-      .where(and(eq(employees.tenantId, tenantId), eq(employees.status, "active")));
+      const staff = await tx
+        .select({ id: employees.id })
+        .from(employees)
+        .where(and(eq(employees.tenantId, tenantId), eq(employees.status, "active")));
 
-    const year = Number(period.slice(0, 4));
-    let touched = 0;
-    for (const person of staff) {
-      for (const accrual of accruals) {
-        if (Number(accrual.accrualDays) <= 0) continue;
-        await this.db
-          .insert(leaveBalances)
-          .values({
-            tenantId,
-            employeeId: person.id,
-            leaveTypeId: accrual.typeId,
-            year,
-            entitledDays: accrual.accrualDays,
-            usedDays: "0",
-            pendingDays: "0",
-          })
-          .onConflictDoUpdate({
-            target: [
-              leaveBalances.tenantId,
-              leaveBalances.employeeId,
-              leaveBalances.leaveTypeId,
-              leaveBalances.year,
-            ],
-            set: {
-              entitledDays: sql`${leaveBalances.entitledDays} + ${accrual.accrualDays}`,
-            },
-          });
-        touched += 1;
+      const year = Number(period.slice(0, 4));
+      let touched = 0;
+      for (const person of staff) {
+        for (const accrual of accruals) {
+          if (Number(accrual.accrualDays) <= 0) continue;
+          await tx
+            .insert(leaveBalances)
+            .values({
+              tenantId,
+              employeeId: person.id,
+              leaveTypeId: accrual.typeId,
+              year,
+              entitledDays: accrual.accrualDays,
+              usedDays: "0",
+              pendingDays: "0",
+            })
+            .onConflictDoUpdate({
+              target: [
+                leaveBalances.tenantId,
+                leaveBalances.employeeId,
+                leaveBalances.leaveTypeId,
+                leaveBalances.year,
+              ],
+              set: {
+                entitledDays: sql`${leaveBalances.entitledDays} + ${accrual.accrualDays}`,
+              },
+            });
+          touched += 1;
+        }
       }
-    }
 
-    await this.db
-      .update(leaveAccrualRuns)
-      .set({ employeesTouched: touched })
-      .where(
-        and(
-          eq(leaveAccrualRuns.tenantId, tenantId),
-          eq(leaveAccrualRuns.kind, "monthly"),
-          eq(leaveAccrualRuns.period, period),
-        ),
-      );
+      await tx
+        .update(leaveAccrualRuns)
+        .set({ employeesTouched: touched })
+        .where(
+          and(
+            eq(leaveAccrualRuns.tenantId, tenantId),
+            eq(leaveAccrualRuns.kind, "monthly"),
+            eq(leaveAccrualRuns.period, period),
+          ),
+        );
+
+      return { employees: staff.length, touched };
+    });
+
+    if (!result) return 0;
 
     await this.audit.record({
       tenantId,
       actorId: null,
       action: "leave.accrual.monthly",
       resource: `leave_accrual:${period}`,
-      detail: { employees: staff.length, credits: touched },
+      detail: { employees: result.employees, credits: result.touched },
     });
 
-    return touched;
+    return result.touched;
   }
 
   async runCarryForward(tenantId: string, newYear: number): Promise<number> {
-    const inserted = await this.db
-      .insert(leaveAccrualRuns)
-      .values({ tenantId, kind: "carry_forward", period: String(newYear) })
-      .onConflictDoNothing()
-      .returning({ id: leaveAccrualRuns.id });
-    if (inserted.length === 0) return 0;
+    const result = await this.db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(leaveAccrualRuns)
+        .values({ tenantId, kind: "carry_forward", period: String(newYear) })
+        .onConflictDoNothing()
+        .returning({ id: leaveAccrualRuns.id });
+      if (inserted.length === 0) return null;
 
-    const prevYear = newYear - 1;
-    const types = await this.db
-      .select()
-      .from(leaveTypes)
-      .where(
-        and(
-          eq(leaveTypes.tenantId, tenantId),
-          eq(leaveTypes.active, true),
-          sql`${leaveTypes.carryForwardCap} > 0`,
-        ),
-      );
-    if (types.length === 0) return 0;
+      const prevYear = newYear - 1;
+      const types = await tx
+        .select()
+        .from(leaveTypes)
+        .where(
+          and(
+            eq(leaveTypes.tenantId, tenantId),
+            eq(leaveTypes.active, true),
+            sql`${leaveTypes.carryForwardCap} > 0`,
+          ),
+        );
+      if (types.length === 0) return { employees: 0, touched: 0 };
 
-    const staff = await this.db
-      .select({ id: employees.id })
-      .from(employees)
-      .where(and(eq(employees.tenantId, tenantId), eq(employees.status, "active")));
+      const staff = await tx
+        .select({ id: employees.id })
+        .from(employees)
+        .where(and(eq(employees.tenantId, tenantId), eq(employees.status, "active")));
 
-    let touched = 0;
-    for (const person of staff) {
-      for (const type of types) {
-        const [previous] = await this.db
-          .select()
-          .from(leaveBalances)
-          .where(
-            and(
-              eq(leaveBalances.tenantId, tenantId),
-              eq(leaveBalances.employeeId, person.id),
-              eq(leaveBalances.leaveTypeId, type.id),
-              eq(leaveBalances.year, prevYear),
-            ),
-          )
-          .limit(1);
-
-        const available = previous
-          ? Math.max(
-              0,
-              Number(previous.entitledDays) -
-                Number(previous.usedDays) -
-                Number(previous.pendingDays),
+      let touched = 0;
+      for (const person of staff) {
+        for (const type of types) {
+          const [previous] = await tx
+            .select()
+            .from(leaveBalances)
+            .where(
+              and(
+                eq(leaveBalances.tenantId, tenantId),
+                eq(leaveBalances.employeeId, person.id),
+                eq(leaveBalances.leaveTypeId, type.id),
+                eq(leaveBalances.year, prevYear),
+              ),
             )
-          : 0;
-        const carried = Math.min(available, Number(type.carryForwardCap));
+            .limit(1);
 
-        await this.db
-          .insert(leaveBalances)
-          .values({
-            tenantId,
-            employeeId: person.id,
-            leaveTypeId: type.id,
-            year: newYear,
-            entitledDays: (Number(type.annualQuotaDays) + carried).toFixed(1),
-            usedDays: "0",
-            pendingDays: "0",
-            carriedInDays: carried.toFixed(1),
-          })
-          .onConflictDoNothing();
-        touched += 1;
+          const available = previous
+            ? Math.max(
+                0,
+                Number(previous.entitledDays) -
+                  Number(previous.usedDays) -
+                  Number(previous.pendingDays),
+              )
+            : 0;
+          const carried = Math.min(available, Number(type.carryForwardCap));
+          const initialEntitled =
+            type.accrualFrequency === "monthly" ? carried : Number(type.annualQuotaDays) + carried;
+
+          await tx
+            .insert(leaveBalances)
+            .values({
+              tenantId,
+              employeeId: person.id,
+              leaveTypeId: type.id,
+              year: newYear,
+              entitledDays: initialEntitled.toFixed(1),
+              usedDays: "0",
+              pendingDays: "0",
+              carriedInDays: carried.toFixed(1),
+            })
+            .onConflictDoUpdate({
+              target: [
+                leaveBalances.tenantId,
+                leaveBalances.employeeId,
+                leaveBalances.leaveTypeId,
+                leaveBalances.year,
+              ],
+              set: {
+                entitledDays: sql`${leaveBalances.entitledDays} + ${carried.toFixed(1)}`,
+                carriedInDays: carried.toFixed(1),
+              },
+            });
+          touched += 1;
+        }
       }
-    }
 
-    await this.db
-      .update(leaveAccrualRuns)
-      .set({ employeesTouched: touched })
-      .where(
-        and(
-          eq(leaveAccrualRuns.tenantId, tenantId),
-          eq(leaveAccrualRuns.kind, "carry_forward"),
-          eq(leaveAccrualRuns.period, String(newYear)),
-        ),
-      );
+      await tx
+        .update(leaveAccrualRuns)
+        .set({ employeesTouched: touched })
+        .where(
+          and(
+            eq(leaveAccrualRuns.tenantId, tenantId),
+            eq(leaveAccrualRuns.kind, "carry_forward"),
+            eq(leaveAccrualRuns.period, String(newYear)),
+          ),
+        );
+
+      return { employees: staff.length, touched };
+    });
+
+    if (!result) return 0;
 
     await this.audit.record({
       tenantId,
       actorId: null,
       action: "leave.accrual.carry_forward",
       resource: `leave_accrual:${newYear}`,
-      detail: { employees: staff.length, credits: touched },
+      detail: { employees: result.employees, credits: result.touched },
     });
 
-    return touched;
+    return result.touched;
   }
 
   /** Run everything that is due for every tenant. Called by the scheduler. */
@@ -221,10 +246,10 @@ export class AccrualService {
     const rows = await this.db.select({ id: tenants.id }).from(tenants);
     let touched = 0;
     for (const row of rows) {
-      touched += await this.runMonthly(row.id, now.toISOString().slice(0, 7));
       if (now.getUTCMonth() === 0) {
         touched += await this.runCarryForward(row.id, now.getUTCFullYear());
       }
+      touched += await this.runMonthly(row.id, now.toISOString().slice(0, 7));
     }
     return touched;
   }
@@ -238,12 +263,13 @@ export class AccrualService {
     }
     const now = new Date();
     const period = now.toISOString().slice(0, 7);
-    const credits = await this.runMonthly(auth.tenantId, period);
     let carryForward = "skipped (not January)";
+    let credits = 0;
     if (now.getUTCMonth() === 0) {
-      await this.runCarryForward(auth.tenantId, now.getUTCFullYear());
+      credits += await this.runCarryForward(auth.tenantId, now.getUTCFullYear());
       carryForward = `ran for ${now.getUTCFullYear()}`;
     }
+    credits += await this.runMonthly(auth.tenantId, period);
     return { monthly: period, carryForward, credits };
   }
 

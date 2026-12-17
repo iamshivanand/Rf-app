@@ -25,6 +25,8 @@ interface RfSecurityModule {
   ): Promise<{ signatureB64: string; signatureFormat: string }>;
   /** Runs the on-device detector + embedding model on a JPEG (base64). */
   analyzeFace(imageBase64: string): Promise<FaceAnalysis>;
+  /** Active + passive PAD liveness across two sequential frames. */
+  analyzeFacePair?(frame1Base64: string, frame2Base64: string): Promise<FaceAnalysis>;
 }
 
 /**

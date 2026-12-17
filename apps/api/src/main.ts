@@ -9,7 +9,24 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
   app.setGlobalPrefix("api");
-  app.enableCors({ origin: true, credentials: true });
+  const allowedOrigins = new Set<string>(
+    [
+      process.env.WEB_PUBLIC_URL,
+      ...(process.env.NODE_ENV !== "production"
+        ? ["http://localhost:3100", "http://localhost:3000"]
+        : []),
+    ].filter((v): v is string => Boolean(v)),
+  );
+  app.enableCors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.has(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error("Not allowed by CORS"), false);
+      }
+    },
+    credentials: true,
+  });
   app.enableShutdownHooks();
 
   // AAL2 requests carry the selfie as base64 alongside the embedding, which is
@@ -17,19 +34,21 @@ async function bootstrap(): Promise<void> {
   // parser during init(), so this limit wins.
   app.useBodyParser("json", { limit: "6mb" });
 
-  const document = SwaggerModule.createDocument(
-    app,
-    new DocumentBuilder()
-      .setTitle("RFApp API")
-      .setDescription(
-        "Attendance + HR platform. AAL1 = fingerprint session, AAL2 = fingerprint + selfie + location.",
-      )
-      .setVersion("0.1.0")
-      .addBearerAuth({ type: "http", scheme: "bearer", bearerFormat: "JWT" })
-      .addApiKey({ type: "apiKey", in: "header", name: "X-Action-Token" }, "action-token")
-      .build(),
-  );
-  SwaggerModule.setup("docs", app, document);
+  if (process.env.NODE_ENV !== "production") {
+    const document = SwaggerModule.createDocument(
+      app,
+      new DocumentBuilder()
+        .setTitle("RFApp API")
+        .setDescription(
+          "Attendance + HR platform. AAL1 = fingerprint session, AAL2 = fingerprint + selfie + location.",
+        )
+        .setVersion("0.1.0")
+        .addBearerAuth({ type: "http", scheme: "bearer", bearerFormat: "JWT" })
+        .addApiKey({ type: "apiKey", in: "header", name: "X-Action-Token" }, "action-token")
+        .build(),
+    );
+    SwaggerModule.setup("docs", app, document);
+  }
 
   const port = Number(process.env.API_PORT ?? 4100);
   await app.listen(port);

@@ -11,6 +11,8 @@ import * as Crypto from "expo-crypto";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { DatePickerField } from "@/components/date-time-picker";
+import { presentError, useNotifications } from "@/components/notifications";
 import {
   Card,
   EmptyState,
@@ -21,12 +23,19 @@ import {
   SectionTitle,
 } from "@/components/ui";
 import { api } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { hasSelfServiceAccess, useAuth } from "@/lib/auth";
 import { runStepUp, STEP_UP_LABELS, type StepUpStage } from "@/lib/stepup";
 import { radius, spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
 const APPROVER_ROLES = new Set(["manager", "hr_exec", "hr_admin", "super_admin"]);
-const TEAM_READER_ROLES = new Set(["manager", "hr_exec", "hr_admin", "super_admin", "auditor"]);
+const TEAM_READER_ROLES = new Set([
+  "manager",
+  "hr_exec",
+  "hr_admin",
+  "regional_director",
+  "super_admin",
+  "auditor",
+]);
 
 function pad(value: number): string {
   return value.toString().padStart(2, "0");
@@ -58,8 +67,10 @@ function formatRange(request: LeaveRequestView): string {
 
 export default function LeaveScreen() {
   const auth = useAuth();
+  const notifications = useNotifications();
   const { colors, styles } = useThemedStyles(createStyles);
   const roles = auth.me?.roles ?? [];
+  const isEmployee = hasSelfServiceAccess(auth.me);
   const canApprove = roles.some((role) => APPROVER_ROLES.has(role));
   const canSeeTeam = roles.some((role) => TEAM_READER_ROLES.has(role));
 
@@ -83,22 +94,35 @@ export default function LeaveScreen() {
   const load = useCallback(async () => {
     try {
       const token = await auth.getAccessToken();
-      const [nextTypes, nextBalances, nextMine] = await Promise.all([
-        api.leaveTypes(token),
-        api.leaveBalances(token),
-        api.myLeave(token),
-      ]);
-      setTypes(nextTypes);
-      setBalances(nextBalances);
-      setMine(nextMine);
-      if (canSeeTeam) setPending(await api.pendingLeave(token));
+      if (isEmployee) {
+        const [nextTypes, nextBalances, nextMine] = await Promise.all([
+          api.leaveTypes(token),
+          api.leaveBalances(token),
+          api.myLeave(token),
+        ]);
+        setTypes(nextTypes);
+        setBalances(nextBalances);
+        setMine(nextMine);
+      } else {
+        setTypes([]);
+        setBalances([]);
+        setMine([]);
+      }
+      if (canSeeTeam) {
+        const nextPending = await api.pendingLeave(token).catch(() => [] as LeaveRequestView[]);
+        setPending(nextPending);
+      } else {
+        setPending([]);
+      }
       setError(null);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load leave data.");
+      const msg = caught instanceof Error ? caught.message : "Could not load leave data.";
+      setError(msg);
+      notifications.notify({ tone: "error", title: "Could not load leave", message: msg });
     } finally {
       setLoading(false);
     }
-  }, [auth, canSeeTeam]);
+  }, [auth, canSeeTeam, isEmployee, notifications]);
 
   useFocusEffect(
     useCallback(() => {
@@ -115,23 +139,33 @@ export default function LeaveScreen() {
     setNotice(null);
 
     if (!isDate(fromDate) || !isDate(toDate)) {
-      setError("Enter dates as YYYY-MM-DD.");
+      const msg = "Enter dates as YYYY-MM-DD.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Invalid dates", message: msg });
       return;
     }
     if (toDate < fromDate) {
-      setError("The end date cannot be before the start date.");
+      const msg = "The end date cannot be before the start date.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Invalid date range", message: msg });
       return;
     }
     if (halfDay && fromDate !== toDate) {
-      setError("A half day must start and end on the same date.");
+      const msg = "A half day must start and end on the same date.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Half-day mismatch", message: msg });
       return;
     }
     if (reason.trim().length < 3) {
-      setError("Add a short reason (at least 3 characters).");
+      const msg = "Add a short reason (at least 3 characters).";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Reason required", message: msg });
       return;
     }
     if (!auth.device) {
-      setError("This phone is not registered yet. Repair the device binding on the Punch tab.");
+      const msg = "This phone is not registered yet. Repair the device binding on the Punch tab.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Device not registered", message: msg });
       return;
     }
 
@@ -155,15 +189,20 @@ export default function LeaveScreen() {
         onStage: setStage,
         apply: (actionToken) => api.applyLeave(token, actionToken, body),
       });
-      setNotice(
+      const msg =
         created.status === "approved"
           ? `Leave booked for ${created.days} day(s).`
-          : `Request submitted for ${created.days} day(s); waiting for approval.`,
-      );
+          : `Request submitted for ${created.days} day(s); waiting for approval.`;
+      setNotice(msg);
+      notifications.notify({ tone: "success", title: "Leave submitted", message: msg });
       setReason("");
       await load();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not submit the request.");
+      const classified = presentError(notifications, caught, {
+        fallbackTitle: "Leave not saved",
+        onRetry: () => void apply(),
+      });
+      setError(classified.message);
     } finally {
       setStage(null);
       setBusy(null);
@@ -187,9 +226,17 @@ export default function LeaveScreen() {
         apply: (actionToken) => api.cancelLeave(token, actionToken, body),
       });
       setNotice("Request cancelled.");
+      notifications.notify({
+        tone: "info",
+        title: "Leave cancelled",
+        message: "Your leave request was cancelled.",
+      });
       await load();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not cancel the request.");
+      const classified = presentError(notifications, caught, {
+        fallbackTitle: "Could not cancel leave",
+      });
+      setError(classified.message);
     } finally {
       setStage(null);
       setBusy(null);
@@ -212,10 +259,18 @@ export default function LeaveScreen() {
         onStage: setStage,
         apply: (actionToken) => api.decideLeave(token, actionToken, body),
       });
-      setNotice(decision === "approve" ? "Request approved." : "Request rejected.");
+      const msg = decision === "approve" ? "Request approved." : "Request rejected.";
+      setNotice(msg);
+      notifications.notify({
+        tone: decision === "approve" ? "success" : "info",
+        title: decision === "approve" ? "Leave approved" : "Leave rejected",
+      });
       await load();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not record the decision.");
+      const classified = presentError(notifications, caught, {
+        fallbackTitle: "Decision not recorded",
+      });
+      setError(classified.message);
     } finally {
       setStage(null);
       setBusy(null);
@@ -236,109 +291,104 @@ export default function LeaveScreen() {
 
       {loading ? <ActivityIndicator color={colors.accent} /> : null}
 
-      <Card>
-        <SectionTitle hint="this year">Balances</SectionTitle>
-        {balances.length === 0 && !loading ? (
-          <Text style={styles.muted}>No leave types are configured for your organisation.</Text>
-        ) : (
-          balances.map((balance) => (
-            <View key={balance.leaveTypeId} style={styles.balanceRow}>
-              <Text style={styles.balanceName}>{balance.name}</Text>
-              <Text style={styles.balanceValue}>
-                {balance.availableDays} / {balance.entitledDays}
-              </Text>
-            </View>
-          ))
-        )}
-      </Card>
-
-      <Card>
-        <SectionTitle hint="AAL2">Apply for leave</SectionTitle>
-
-        <View style={styles.chips}>
-          {types.map((type) => {
-            const selected = type.code === typeCode;
-            return (
-              <Pressable
-                key={type.id}
-                onPress={() => setTypeCode(type.code)}
-                disabled={working}
-                style={[styles.chip, selected ? styles.chipSelected : null]}
-              >
-                <Text style={[styles.chipText, selected ? styles.chipTextSelected : null]}>
-                  {type.name}
+      {isEmployee ? (
+        <Card>
+          <SectionTitle hint="this year">Balances</SectionTitle>
+          {balances.length === 0 && !loading ? (
+            <Text style={styles.muted}>No leave types are configured for your organisation.</Text>
+          ) : (
+            balances.map((balance) => (
+              <View key={balance.leaveTypeId} style={styles.balanceRow}>
+                <Text style={styles.balanceName}>{balance.name}</Text>
+                <Text style={styles.balanceValue}>
+                  {balance.availableDays} / {balance.entitledDays}
                 </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+              </View>
+            ))
+          )}
+        </Card>
+      ) : null}
 
-        <View style={styles.dateRow}>
-          <View style={styles.dateField}>
-            <Text style={styles.label}>From</Text>
-            <TextInput
+      {isEmployee ? (
+        <Card>
+          <SectionTitle hint="AAL2">Apply for leave</SectionTitle>
+
+          <View style={styles.chips}>
+            {types.map((type) => {
+              const selected = type.code === typeCode;
+              return (
+                <Pressable
+                  key={type.id}
+                  onPress={() => setTypeCode(type.code)}
+                  disabled={working}
+                  style={[styles.chip, selected ? styles.chipSelected : null]}
+                >
+                  <Text style={[styles.chipText, selected ? styles.chipTextSelected : null]}>
+                    {type.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={styles.dateRow}>
+            <DatePickerField
+              label="From"
               value={fromDate}
-              onChangeText={setFromDate}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={colors.faint}
-              style={styles.input}
-              autoCapitalize="none"
-              editable={!working}
+              onChange={(next) => {
+                setFromDate(next);
+                if (halfDay || toDate < next) setToDate(next);
+              }}
+              disabled={working}
             />
-          </View>
-          <View style={styles.dateField}>
-            <Text style={styles.label}>To</Text>
-            <TextInput
+            <DatePickerField
+              label="To"
               value={toDate}
-              onChangeText={setToDate}
-              placeholder="YYYY-MM-DD"
+              onChange={setToDate}
+              disabled={working || halfDay}
+            />
+          </View>
+
+          <Pressable
+            onPress={() => {
+              if (!halfDay) setToDate(fromDate);
+              setHalfDay((current) => !current);
+            }}
+            disabled={working}
+            style={styles.checkRow}
+          >
+            <Text style={styles.checkBox}>{halfDay ? "◼" : "◻"}</Text>
+            <Text style={styles.checkLabel}>Half day</Text>
+          </Pressable>
+
+          <View style={styles.dateField}>
+            <Text style={styles.label}>Reason</Text>
+            <TextInput
+              value={reason}
+              onChangeText={setReason}
+              placeholder="e.g. Family event"
               placeholderTextColor={colors.faint}
-              style={styles.input}
-              autoCapitalize="none"
+              style={[styles.input, styles.reasonInput]}
+              multiline
               editable={!working}
             />
           </View>
-        </View>
 
-        <Pressable
-          onPress={() => {
-            setHalfDay((current) => !current);
-            setToDate(fromDate);
-          }}
-          disabled={working}
-          style={styles.checkRow}
-        >
-          <Text style={styles.checkBox}>{halfDay ? "◼" : "◻"}</Text>
-          <Text style={styles.checkLabel}>Half day</Text>
-        </Pressable>
+          <View style={styles.summaryRow}>
+            <Text style={styles.muted}>Working days (estimate)</Text>
+            <Text style={styles.days}>{days} day(s)</Text>
+          </View>
 
-        <View style={styles.dateField}>
-          <Text style={styles.label}>Reason</Text>
-          <TextInput
-            value={reason}
-            onChangeText={setReason}
-            placeholder="e.g. Family event"
-            placeholderTextColor={colors.faint}
-            style={[styles.input, styles.reasonInput]}
-            multiline
-            editable={!working}
+          <PrimaryButton
+            label={
+              busy === "apply" ? (stage ? STEP_UP_LABELS[stage] : "Submitting…") : "Submit request"
+            }
+            onPress={apply}
+            busy={busy === "apply"}
+            disabled={working || !auth.device}
           />
-        </View>
-
-        <View style={styles.summaryRow}>
-          <Text style={styles.muted}>Working days (estimate)</Text>
-          <Text style={styles.days}>{days} day(s)</Text>
-        </View>
-
-        <PrimaryButton
-          label={
-            busy === "apply" ? (stage ? STEP_UP_LABELS[stage] : "Submitting…") : "Submit request"
-          }
-          onPress={apply}
-          busy={busy === "apply"}
-          disabled={working || !auth.device}
-        />
-      </Card>
+        </Card>
+      ) : null}
 
       {stage ? (
         <Card>
@@ -359,36 +409,38 @@ export default function LeaveScreen() {
 
       {notice ? <Text style={styles.notice}>{notice}</Text> : null}
 
-      <Card>
-        <SectionTitle hint={`${mine.length}`}>My requests</SectionTitle>
-        {mine.length === 0 && !loading ? (
-          <EmptyState
-            title="No leave requests yet"
-            body="Submit a request above and it will appear here with its approval status."
-          />
-        ) : (
-          mine.map((request) => (
-            <View key={request.id} style={styles.requestRow}>
-              <View style={styles.requestTop}>
-                <Text style={styles.requestType}>{request.typeName}</Text>
-                <Pill label={request.status} tone={statusTone(request.status)} />
+      {isEmployee ? (
+        <Card>
+          <SectionTitle hint={`${mine.length}`}>My requests</SectionTitle>
+          {mine.length === 0 && !loading ? (
+            <EmptyState
+              title="No leave requests yet"
+              body="Submit a request above and it will appear here with its approval status."
+            />
+          ) : (
+            mine.map((request) => (
+              <View key={request.id} style={styles.requestRow}>
+                <View style={styles.requestTop}>
+                  <Text style={styles.requestType}>{request.typeName}</Text>
+                  <Pill label={request.status} tone={statusTone(request.status)} />
+                </View>
+                <Text style={styles.requestMeta}>
+                  {formatRange(request)} · {request.days} day(s)
+                </Text>
+                <Text style={styles.requestReason}>{request.reason}</Text>
+                {request.canCancel ? (
+                  <GhostButton
+                    label={busy === `cancel:${request.id}` ? "Cancelling…" : "Cancel request"}
+                    onPress={() => void cancel(request)}
+                    disabled={working}
+                    danger
+                  />
+                ) : null}
               </View>
-              <Text style={styles.requestMeta}>
-                {formatRange(request)} · {request.days} day(s)
-              </Text>
-              <Text style={styles.requestReason}>{request.reason}</Text>
-              {request.canCancel ? (
-                <GhostButton
-                  label={busy === `cancel:${request.id}` ? "Cancelling…" : "Cancel request"}
-                  onPress={() => void cancel(request)}
-                  disabled={working}
-                  danger
-                />
-              ) : null}
-            </View>
-          ))
-        )}
-      </Card>
+            ))
+          )}
+        </Card>
+      ) : null}
 
       {canSeeTeam ? (
         <Card>
@@ -408,7 +460,7 @@ export default function LeaveScreen() {
                 </View>
                 <Text style={styles.requestMeta}>{formatRange(request)}</Text>
                 <Text style={styles.requestReason}>{request.reason}</Text>
-                {canApprove ? (
+                {canApprove && request.canDecide !== false ? (
                   <View style={styles.decisionRow}>
                     <View style={styles.decisionButton}>
                       <PrimaryButton
@@ -429,7 +481,7 @@ export default function LeaveScreen() {
                   </View>
                 ) : (
                   <Text style={styles.muted}>
-                    Auditors can view requests; decisions need the manager or HR role.
+                    Oversight roles can view requests; decisions need the manager or HR role.
                   </Text>
                 )}
               </View>

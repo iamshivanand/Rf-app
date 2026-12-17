@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { parseConfigFromEnv, presignGet, putObject, type SigV4Config } from "./sigv4.js";
 
@@ -66,8 +66,12 @@ export class SelfieStoreService {
         "liveness-verified": "true",
       });
       return key;
-    } catch {
+    } catch (error) {
       // Retention must never break the assurance path; the punch stands.
+      Logger.warn(
+        `Selfie upload failed: ${error instanceof Error ? error.message : String(error)}`,
+        SelfieStoreService.name,
+      );
       return null;
     }
   }

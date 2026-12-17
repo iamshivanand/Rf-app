@@ -108,7 +108,7 @@ export class AutoPunchOutService {
       if (closed) appended += 1;
     }
 
-    if (appended > 0 && !marked) {
+    if (!marked) {
       await this.audit.record({
         tenantId,
         actorId: null,
@@ -229,8 +229,8 @@ export class AutoPunchOutService {
           .limit(1);
 
         if (!last) return false;
-        // Already out (or a previous tick closed the session).
-        if (last.eventType === "OUT") return false;
+        // Already out or on break (only close open IN / BREAK_END sessions).
+        if (last.eventType !== "IN" && last.eventType !== "BREAK_END") return false;
         // The session started before the lookback window: leave it for HR.
         if (last.occurredAt < since) return false;
         // The employee punched after closing time; their own OUT should win.

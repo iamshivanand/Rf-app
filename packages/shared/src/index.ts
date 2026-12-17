@@ -3,6 +3,7 @@ export * from "./attendance.js";
 export * from "./auth.js";
 export * from "./canonical.js";
 export * from "./employee.js";
+export * from "./geo.js";
 export * from "./leave.js";
 export * from "./payroll.js";
 export * from "./regularisation.js";

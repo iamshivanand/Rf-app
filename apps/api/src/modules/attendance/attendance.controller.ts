@@ -64,7 +64,7 @@ export class AttendanceController {
   }
 
   @Get("events/:id/selfie")
-  @RequirePermission(Permission.ATTENDANCE_READ_SELF)
+  @RequirePermission(Permission.APP_BROWSE)
   @ApiOperation({
     summary: "Presigned URL for a retained selfie.",
     description:
@@ -109,7 +109,7 @@ export class AttendanceController {
   }
 
   @Get("settings")
-  @RequirePermission(Permission.ATTENDANCE_SETTINGS_WRITE)
+  @RequirePermission(Permission.POLICY_READ)
   @ApiOperation({
     summary: "Read the tenant's auto punch-out settings.",
   })
@@ -175,7 +175,7 @@ export class AttendanceController {
   }
 
   @Get("regularisations/me")
-  @RequirePermission(Permission.REGULARISATION_SUBMIT)
+  @RequirePermission(Permission.ATTENDANCE_READ_SELF)
   @ApiOperation({ summary: "The current employee's regularisation requests, newest first." })
   myRegularisations(@CurrentAuth() auth: AuthContext, @Query("limit") limit?: string) {
     const parsed = limit ? Number.parseInt(limit, 10) : 50;
@@ -183,7 +183,7 @@ export class AttendanceController {
   }
 
   @Get("regularisations/pending")
-  @RequirePermission(Permission.REGULARISATION_APPROVE)
+  @RequirePermission(Permission.ATTENDANCE_READ_TEAM)
   @ApiOperation({
     summary: "Regularisations awaiting a decision in your scope (manager/HR/auditor).",
   })
@@ -242,6 +242,13 @@ export class AttendanceController {
     return this.swaps.submit(auth, body, "portal");
   }
 
+  @Get("shift-swaps/colleagues")
+  @RequirePermission(Permission.SHIFT_SWAP_SUBMIT)
+  @ApiOperation({ summary: "Active colleagues eligible for a shift swap." })
+  swapColleagues(@CurrentAuth() auth: AuthContext) {
+    return this.swaps.colleagues(auth);
+  }
+
   @Get("shift-swaps/me")
   @RequirePermission(Permission.SHIFT_SWAP_SUBMIT)
   @ApiOperation({ summary: "Swaps where you are the requester or the target." })
@@ -251,7 +258,7 @@ export class AttendanceController {
   }
 
   @Get("shift-swaps/pending")
-  @RequirePermission(Permission.SHIFT_SWAP_APPROVE)
+  @RequirePermission(Permission.APP_BROWSE)
   @ApiOperation({
     summary: "Swap queue: consent requests for you, accepted swaps for HR.",
   })

@@ -30,6 +30,8 @@ export const Permission = {
   /** Convert available leave days into a payout (AAL1 self-service, audited). */
   LEAVE_ENCASH: "leave.encash",
   LEAVE_CANCEL: "leave.cancel",
+  /** Cancel a pending leave request from the HR portal (AAL1, audited). */
+  LEAVE_CANCEL_PORTAL: "leave.cancel.portal",
   LEAVE_READ_SELF: "leave.read.self",
   LEAVE_READ_TEAM: "leave.read.team",
   LEAVE_APPROVE: "leave.approve",

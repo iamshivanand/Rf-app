@@ -30,12 +30,46 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "My work",
     items: [
-      { href: "/attendance", label: "My attendance" },
-      { href: "/leave", label: "Leave" },
+      {
+        href: "/attendance",
+        label: "My attendance",
+        roles: ["employee", "manager", "hr_exec", "hr_admin", "super_admin"],
+      },
+      {
+        href: "/leave",
+        label: "Leave",
+        roles: [
+          "employee",
+          "manager",
+          "hr_exec",
+          "hr_admin",
+          "regional_director",
+          "auditor",
+          "super_admin",
+        ],
+      },
       {
         href: "/regularisation",
         label: "Attendance fixes",
         roles: ["employee", "manager", "hr_exec", "hr_admin", "super_admin"],
+      },
+      {
+        href: "/payslips",
+        label: "Payslips",
+        roles: ["employee", "manager", "hr_exec", "hr_admin", "super_admin"],
+      },
+      {
+        href: "/shift-swaps",
+        label: "Shift swaps",
+        roles: [
+          "employee",
+          "manager",
+          "hr_exec",
+          "hr_admin",
+          "regional_director",
+          "auditor",
+          "super_admin",
+        ],
       },
     ],
   },
@@ -45,12 +79,20 @@ export const NAV_GROUPS: NavGroup[] = [
       {
         href: "/team",
         label: "Team attendance",
-        roles: ["manager", "hr_exec", "hr_admin", "auditor", "super_admin"],
+        roles: ["manager", "hr_exec", "hr_admin", "regional_director", "auditor", "super_admin"],
       },
       {
         href: "/reports",
         label: "Attendance register",
-        roles: ["manager", "hr_exec", "hr_admin", "payroll", "auditor", "super_admin"],
+        roles: [
+          "manager",
+          "hr_exec",
+          "hr_admin",
+          "regional_director",
+          "payroll",
+          "auditor",
+          "super_admin",
+        ],
       },
     ],
   },
@@ -60,7 +102,7 @@ export const NAV_GROUPS: NavGroup[] = [
       {
         href: "/command-center",
         label: "Daily overview",
-        roles: ["hr_exec", "hr_admin", "payroll", "auditor", "super_admin"],
+        roles: ["hr_exec", "hr_admin", "regional_director", "payroll", "auditor", "super_admin"],
       },
       {
         href: "/payroll",

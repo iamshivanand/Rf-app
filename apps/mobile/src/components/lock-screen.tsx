@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { presentError, useNotifications } from "@/components/notifications";
 import { useAuth } from "@/lib/auth";
 import { BiometricCancelledError } from "@/lib/biometrics";
 import { spacing, type ThemeColors, useThemedStyles } from "@/theme";
@@ -8,6 +9,7 @@ import { GhostButton, PrimaryButton } from "./ui";
 
 export function LockScreen() {
   const { unlock, signOut, me } = useAuth();
+  const notifications = useNotifications();
   const { colors, styles } = useThemedStyles(createStyles);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -19,7 +21,10 @@ export function LockScreen() {
       await unlock();
     } catch (caught) {
       if (!(caught instanceof BiometricCancelledError)) {
-        setError(caught instanceof Error ? caught.message : "Could not unlock.");
+        const classified = presentError(notifications, caught, {
+          fallbackTitle: "Could not unlock",
+        });
+        setError(classified.message);
       }
     } finally {
       setBusy(false);

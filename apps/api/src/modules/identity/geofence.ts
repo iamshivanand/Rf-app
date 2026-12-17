@@ -1,24 +1,16 @@
 import { Inject, Injectable } from "@nestjs/common";
-import type { LocationProof } from "@rfapp/shared";
+import { haversineMeters, type LocationProof } from "@rfapp/shared";
 import { sql } from "drizzle-orm";
 import { type Database, DB } from "../../db/db.module.js";
 
-const EARTH_RADIUS_METERS = 6_371_000;
-
-/** Great-circle distance between two coordinates, in metres. */
-export function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
-  const dLat = toRadians(lat2 - lat1);
-  const dLng = toRadians(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) * Math.sin(dLng / 2) ** 2;
-  return 2 * EARTH_RADIUS_METERS * Math.asin(Math.min(1, Math.sqrt(a)));
-}
+export { haversineMeters };
 
 export interface PresenceResult {
   inGeofence: boolean;
   siteId: string | null;
+  siteName?: string | null;
+  distanceMeters?: number | null;
+  radiusMeters?: number | null;
   /** True when the tenant has Wi-Fi BSSIDs configured for the matched site. */
   bssidRequired: boolean;
   bssidMatched: boolean;
@@ -30,14 +22,21 @@ export interface PresenceResult {
 
 interface SpatialRow {
   id: string;
+  name?: string | null;
   radius_meters: number;
   bssids: string[];
   has_polygon: boolean;
 }
 
-const asRows = (result: unknown): SpatialRow[] => {
-  if (Array.isArray(result)) return result as SpatialRow[];
-  return ((result as { rows?: SpatialRow[] }).rows ?? []) as SpatialRow[];
+interface DistanceDiagnosticRow {
+  name: string;
+  radius_meters: number;
+  distance_meters: number | null;
+}
+
+const asRows = <T = SpatialRow>(result: unknown): T[] => {
+  if (Array.isArray(result)) return result as T[];
+  return ((result as { rows?: T[] }).rows ?? []) as T[];
 };
 
 @Injectable()
@@ -67,6 +66,7 @@ export class GeofenceService {
 
     const result = await this.db.execute(sql`
       SELECT s.id,
+             s.name,
              s.radius_meters,
              s.bssids,
              (s.geog_polygon IS NOT NULL) AS has_polygon
@@ -85,9 +85,35 @@ export class GeofenceService {
     const match = asRows(result)[0];
 
     if (!match) {
+      let siteName: string | null = null;
+      let distanceMeters: number | null = null;
+      let radiusMeters: number | null = null;
+
+      if (employeeSiteId) {
+        const diagResult = await this.db.execute(sql`
+          SELECT s.name,
+                 s.radius_meters,
+                 ROUND(ST_Distance(s.geog_point, ${pointSql}))::int AS distance_meters
+          FROM sites s
+          WHERE s.tenant_id = ${tenantId}::uuid
+            AND s.id = ${employeeSiteId}::uuid
+            AND s.active = true
+          LIMIT 1
+        `);
+        const diag = asRows<DistanceDiagnosticRow>(diagResult)[0];
+        if (diag) {
+          siteName = diag.name;
+          radiusMeters = diag.radius_meters;
+          distanceMeters = diag.distance_meters;
+        }
+      }
+
       return {
         inGeofence: false,
         siteId: null,
+        siteName,
+        distanceMeters,
+        radiusMeters,
         bssidRequired: false,
         bssidMatched: false,
         polygonMatch: false,
@@ -100,12 +126,15 @@ export class GeofenceService {
       bssidRequired && Boolean(location.bssid) && match.bssids.includes(location.bssid ?? "");
 
     // Physical presence requires the geofence, and — when the tenant has
-    // configured office Wi-Fi — either a matching BSSID or a beacon.
-    const accepted = !bssidRequired || bssidMatched || Boolean(location.beaconId);
+    // configured office Wi-Fi — a matching BSSID.
+    const accepted = !bssidRequired || bssidMatched;
 
     return {
       inGeofence: true,
       siteId: match.id,
+      siteName: match.name ?? null,
+      distanceMeters: 0,
+      radiusMeters: match.radius_meters,
       bssidRequired,
       bssidMatched,
       polygonMatch: match.has_polygon,

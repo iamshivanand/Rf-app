@@ -109,6 +109,7 @@ export async function putObject(
       authorization: `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
     },
     body: new Uint8Array(body),
+    signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => "");

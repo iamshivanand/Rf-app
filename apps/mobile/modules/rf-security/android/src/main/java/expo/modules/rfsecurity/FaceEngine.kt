@@ -8,10 +8,12 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.media.ExifInterface
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facedetector.FaceDetector
+import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.max
@@ -36,7 +38,7 @@ import org.tensorflow.lite.Interpreter
  */
 object FaceEngine {
   const val MODEL_VERSION = "mobilenet-face-v1"
-  const val LIVENESS_VERSION = "heuristic-v1"
+  const val LIVENESS_VERSION = "pad-v2"
 
   private const val DETECTOR_MODEL = "blaze_face_short_range.tflite"
   private const val EMBEDDER_MODEL = "mobilefacenet.tflite"
@@ -53,25 +55,91 @@ object FaceEngine {
     val livenessScore: Double,
     val quality: Double,
     val box: RectF,
+    val yawRatio: Double = 0.0,
+    val pitchRatio: Double = 0.0,
+  )
+
+  private data class DetectedFace(
+    val box: RectF,
+    val yawRatio: Double,
+    val pitchRatio: Double,
   )
 
   fun analyse(context: Context, jpegBytes: ByteArray): Result {
-    val bitmap = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
-      ?: throw FaceAnalysisException("The captured image could not be decoded.")
+    val bitmap = decodeWithExifOrientation(jpegBytes)
+    var crop: Bitmap? = null
     try {
-      val box = detectFace(context, bitmap)
+      val detected = detectFace(context, bitmap)
         ?: throw FaceAnalysisException(
           "No face detected. Center your face in the oval with good lighting and try again.",
         )
 
-      val crop = alignCrop(bitmap, box)
+      crop = alignCrop(bitmap, detected.box)
       val embedding = embed(context, crop)
-      val quality = qualityScore(crop, box, bitmap.width, bitmap.height)
+      val quality = qualityScore(crop, detected.box, bitmap.width, bitmap.height)
       val liveness = livenessScore(crop, quality)
 
-      return Result(embedding, liveness, quality, box)
+      return Result(embedding, liveness, quality, detected.box, detected.yawRatio, detected.pitchRatio)
     } finally {
+      crop?.recycle()
       bitmap.recycle()
+    }
+  }
+
+  /**
+   * Active + passive PAD liveness over two frames (~650 ms apart):
+   * verifies same-person embedding continuity (>= 0.70), checks subtle natural
+   * head/blink pose shift, and combines with passive YCbCr/Laplacian PAD score.
+   */
+  fun analysePair(context: Context, frame1Bytes: ByteArray, frame2Bytes: ByteArray): Result {
+    val first = analyse(context, frame1Bytes)
+    val second = analyse(context, frame2Bytes)
+    var dot = 0.0
+    for (i in first.embedding.indices) {
+      dot += first.embedding[i] * second.embedding[i]
+    }
+    if (dot < 0.70) {
+      throw FaceAnalysisException("Face mismatch between liveness frames. Hold steady and try again.")
+    }
+    val poseDelta = kotlin.math.abs(second.yawRatio - first.yawRatio) +
+      kotlin.math.abs(second.pitchRatio - first.pitchRatio)
+    val motionBonus = (poseDelta / 0.04).coerceIn(0.0, 1.0)
+    val combinedLiveness = (0.75 * second.livenessScore + 0.25 * motionBonus).coerceIn(0.0, 1.0)
+    return second.copy(livenessScore = combinedLiveness)
+  }
+
+  private fun decodeWithExifOrientation(jpegBytes: ByteArray): Bitmap {
+    val decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+      ?: throw FaceAnalysisException("The captured image could not be decoded.")
+    val orientation = try {
+      ExifInterface(ByteArrayInputStream(jpegBytes))
+        .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } catch (_: Exception) {
+      ExifInterface.ORIENTATION_NORMAL
+    }
+    val matrix = Matrix()
+    when (orientation) {
+      ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+      ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+      ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+      ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+      ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+      ExifInterface.ORIENTATION_TRANSPOSE -> {
+        matrix.postRotate(90f)
+        matrix.preScale(-1f, 1f)
+      }
+      ExifInterface.ORIENTATION_TRANSVERSE -> {
+        matrix.postRotate(270f)
+        matrix.preScale(-1f, 1f)
+      }
+      else -> return decoded
+    }
+    return try {
+      val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+      if (rotated !== decoded) decoded.recycle()
+      rotated
+    } catch (_: Exception) {
+      decoded
     }
   }
 
@@ -85,7 +153,7 @@ object FaceEngine {
 
   // ---------------------------------------------------------------- detect
 
-  private fun detectFace(context: Context, bitmap: Bitmap): RectF? {
+  private fun detectFace(context: Context, bitmap: Bitmap): DetectedFace? {
     val mpDetector = detectorFor(context)
     val image = BitmapImageBuilder(bitmap).build()
     val results = mpDetector.detect(image)
@@ -99,7 +167,21 @@ object FaceEngine {
       min(bitmap.height.toFloat(), bounds.bottom),
     )
     if (clamped.width() < 24f || clamped.height() < 24f) return null
-    return clamped
+
+    val kps = first.keypoints().orElse(emptyList())
+    var yaw = 0.0
+    var pitch = 0.0
+    if (kps.size >= 3) {
+      val rightEye = kps[0]
+      val leftEye = kps[1]
+      val nose = kps[2]
+      val eyeMidX = (rightEye.x() + leftEye.x()) / 2.0
+      val eyeMidY = (rightEye.y() + leftEye.y()) / 2.0
+      val eyeSpan = max(1e-4, kotlin.math.abs((leftEye.x() - rightEye.x()).toDouble()))
+      yaw = (nose.x() - eyeMidX) / eyeSpan
+      pitch = (nose.y() - eyeMidY) / eyeSpan
+    }
+    return DetectedFace(clamped, yaw, pitch)
   }
 
   private fun detectorFor(context: Context): FaceDetector {
@@ -192,7 +274,37 @@ object FaceEngine {
   private fun livenessScore(crop: Bitmap, quality: Double): Double {
     val sharp = sharpnessScore(crop)
     val texture = textureScore(crop)
-    return (0.45 * sharp + 0.35 * texture + 0.20 * quality).coerceIn(0.0, 1.0)
+    val chroma = skinChrominanceScore(crop)
+    return (0.35 * sharp + 0.30 * texture + 0.20 * chroma + 0.15 * quality).coerceIn(0.0, 1.0)
+  }
+
+  /** Natural skin YCbCr chrominance spread (screens/prints compress Cb/Cr variance). */
+  private fun skinChrominanceScore(crop: Bitmap): Double {
+    val resized = resample(crop, 48)
+    val pixels = IntArray(48 * 48)
+    resized.getPixels(pixels, 0, 48, 0, 0, 48, 48)
+    var skinCount = 0
+    var cbSum = 0.0
+    var cbSq = 0.0
+    for (p in pixels) {
+      val r = (p shr 16) and 0xFF
+      val g = (p shr 8) and 0xFF
+      val b = p and 0xFF
+      val cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+      val cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+      if (cb in 77.0..127.0 && cr in 133.0..173.0) {
+        skinCount += 1
+        cbSum += cb
+        cbSq += cb * cb
+      }
+    }
+    if (skinCount < 60) return 0.3
+    val skinFraction = skinCount.toDouble() / pixels.size
+    val mean = cbSum / skinCount
+    val std = sqrt(max(0.0, cbSq / skinCount - mean * mean))
+    val fracScore = (skinFraction / 0.25).coerceIn(0.0, 1.0)
+    val spreadScore = (std / 5.0).coerceIn(0.0, 1.0)
+    return (0.6 * fracScore + 0.4 * spreadScore).coerceIn(0.0, 1.0)
   }
 
   private fun qualityScore(crop: Bitmap, box: RectF, imageWidth: Int, imageHeight: Int): Double {

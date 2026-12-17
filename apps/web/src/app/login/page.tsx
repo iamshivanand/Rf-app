@@ -1,14 +1,17 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
 
+const DEMO_LOGIN = process.env.NEXT_PUBLIC_DEMO_LOGIN === "true";
+
 export default function LoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("admin@demo.local");
-  const [password, setPassword] = useState("ChangeMe123!");
-  const [tenantSlug, setTenantSlug] = useState("demo");
+  const [email, setEmail] = useState(DEMO_LOGIN ? "admin@demo.local" : "");
+  const [password, setPassword] = useState(DEMO_LOGIN ? "ChangeMe123!" : "");
+  const [tenantSlug, setTenantSlug] = useState(DEMO_LOGIN ? "demo" : "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -107,6 +110,15 @@ export default function LoginPage() {
               {busy ? "Signing in…" : "Sign in"}
             </button>
 
+            <p className="text-center text-xs text-slate-500">
+              <Link href="/forgot-password" className="text-emerald-400 hover:underline">
+                Forgot password?
+              </Link>
+              {" · "}
+              <Link href="/activate" className="text-emerald-400 hover:underline">
+                Activate with your invite code
+              </Link>
+            </p>
             <p className="text-center text-xs text-slate-500">
               Punch in/out happens in the mobile app with fingerprint + selfie + location.
             </p>

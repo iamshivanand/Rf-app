@@ -8,9 +8,15 @@ import { useEffect, useState } from "react";
  * 20 seconds so Present/Late/Absent counts track the day without a manual
  * reload. Pauses when the tab is hidden.
  */
-export function AutoRefresh({ intervalMs = 20_000 }: { intervalMs?: number }) {
+export function AutoRefresh({
+  intervalMs = 20_000,
+  defaultEnabled = true,
+}: {
+  intervalMs?: number;
+  defaultEnabled?: boolean;
+}) {
   const router = useRouter();
-  const [enabled, setEnabled] = useState(true);
+  const [enabled, setEnabled] = useState(defaultEnabled);
 
   useEffect(() => {
     if (!enabled) return;

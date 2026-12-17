@@ -185,4 +185,48 @@ describe("role matrix", () => {
       expect(decision.reason, permission).toBe("missing_role");
     }
   });
+
+  it("gives regional_director read-only oversight without write grants", () => {
+    const perms = effectivePermissions([Role.REGIONAL_DIRECTOR]);
+    for (const permission of [
+      Permission.ATTENDANCE_READ_TEAM,
+      Permission.ATTENDANCE_READ_ORG,
+      Permission.ATTENDANCE_READ_COMMAND,
+      Permission.LEAVE_READ_TEAM,
+      Permission.EMPLOYEE_READ,
+      Permission.POLICY_READ,
+      Permission.REPORT_READ,
+    ]) {
+      expect(perms.has(permission), permission).toBe(true);
+    }
+    for (const permission of [
+      Permission.ATTENDANCE_PUNCH,
+      Permission.ATTENDANCE_EDIT,
+      Permission.EMPLOYEE_WRITE,
+      Permission.LEAVE_APPROVE,
+      Permission.PAYROLL_RUN,
+    ]) {
+      expect(perms.has(permission), permission).toBe(false);
+    }
+  });
+
+  it("gives auditor read-only oversight without device.manage", () => {
+    const perms = effectivePermissions([Role.AUDITOR]);
+    expect(perms.has(Permission.ATTENDANCE_READ_TEAM)).toBe(true);
+    expect(perms.has(Permission.AUDIT_READ)).toBe(true);
+    expect(perms.has(Permission.DEVICE_MANAGE)).toBe(false);
+  });
+
+  it("gives hr_exec site/team/employee read without org write", () => {
+    const perms = effectivePermissions([Role.HR_EXEC]);
+    expect(perms.has(Permission.ATTENDANCE_READ_SITE)).toBe(true);
+    expect(perms.has(Permission.ATTENDANCE_READ_COMMAND)).toBe(true);
+    expect(perms.has(Permission.EMPLOYEE_READ)).toBe(true);
+    expect(perms.has(Permission.EMPLOYEE_WRITE)).toBe(false);
+  });
+
+  it("gives super_admin every permission", () => {
+    const perms = effectivePermissions([Role.SUPER_ADMIN]);
+    expect(perms.size).toBe(Object.values(Permission).length);
+  });
 });

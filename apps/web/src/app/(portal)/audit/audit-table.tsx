@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
+import { type VerifyChainResult, verifyAuditChain } from "./actions";
 
 export interface AuditEntryView {
   id: string;
@@ -35,23 +36,84 @@ function toneFor(action: string): string {
 function summarizeDetail(detail: Record<string, unknown> | null): string {
   if (!detail) return "—";
   return Object.entries(detail)
-    .map(([key, value]) => `${key}=${value === null ? "null" : String(value)}`)
+    .map(([key, value]) => {
+      if (value === null || value === undefined) return `${key}=null`;
+      if (typeof value === "object") return `${key}=${JSON.stringify(value)}`;
+      return `${key}=${String(value)}`;
+    })
     .join(" · ");
+}
+
+function csvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
 }
 
 export function AuditTable({ entries }: { entries: AuditEntryView[] }) {
   const [query, setQuery] = useState("");
+  const [verifying, startVerify] = useTransition();
+  const [verifyResult, setVerifyResult] = useState<VerifyChainResult | null>(null);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return entries;
     return entries.filter((entry) =>
-      [entry.action, entry.resource, entry.actorName ?? "", entry.actorId ?? ""]
+      [
+        entry.action,
+        entry.resource,
+        entry.actorName ?? "",
+        entry.actorId ?? "",
+        entry.detail ? JSON.stringify(entry.detail) : "",
+      ]
         .join(" ")
         .toLowerCase()
         .includes(needle),
     );
   }, [entries, query]);
+
+  function onVerify() {
+    startVerify(async () => {
+      setVerifyResult(await verifyAuditChain());
+    });
+  }
+
+  function onExportCsv() {
+    const header = [
+      "when",
+      "actor",
+      "actor_id",
+      "action",
+      "resource",
+      "detail",
+      "prev_hash",
+      "hash",
+    ].join(",");
+    const lines = filtered.map((entry) =>
+      [
+        entry.createdAt,
+        entry.actorName ?? "System",
+        entry.actorId ?? "",
+        entry.action,
+        entry.resource,
+        summarizeDetail(entry.detail),
+        entry.prevHash ?? "",
+        entry.hash,
+      ]
+        .map(csvCell)
+        .join(","),
+    );
+    const blob = new Blob([[header, ...lines].join("\r\n")], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `audit-log-${new Date().toISOString().slice(0, 10)}.csv`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <div className="space-y-4">
@@ -62,10 +124,43 @@ export function AuditTable({ entries }: { entries: AuditEntryView[] }) {
           placeholder="Filter by action, employee, resource…"
           className="w-full max-w-sm rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-500"
         />
-        <span className="text-xs text-slate-500">
-          {filtered.length} of {entries.length} entries
-        </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-xs text-slate-500">
+            {filtered.length} of {entries.length} entries
+          </span>
+          <button
+            type="button"
+            onClick={onVerify}
+            disabled={verifying}
+            className="rounded-lg border border-emerald-500/40 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-60"
+          >
+            {verifying ? "Verifying…" : "Verify hash chain"}
+          </button>
+          <button
+            type="button"
+            onClick={onExportCsv}
+            disabled={filtered.length === 0}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-500 disabled:opacity-50"
+          >
+            Export CSV
+          </button>
+        </div>
       </div>
+
+      {verifyResult ? (
+        verifyResult.ok && verifyResult.valid ? (
+          <p className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
+            Hash chain intact — {verifyResult.checked ?? 0} entries verified
+            {verifyResult.headHash ? ` (head: ${verifyResult.headHash.slice(0, 12)}…)` : ""}.
+          </p>
+        ) : (
+          <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+            {verifyResult.ok
+              ? `Hash chain break detected at entry ${verifyResult.brokenAtId ?? "unknown"} after ${verifyResult.checked ?? 0} entries.`
+              : (verifyResult.message ?? "Could not verify hash chain.")}
+          </p>
+        )
+      ) : null}
 
       <div className="overflow-x-auto rounded-xl border border-slate-800">
         <table className="w-full min-w-[900px] text-left text-sm">

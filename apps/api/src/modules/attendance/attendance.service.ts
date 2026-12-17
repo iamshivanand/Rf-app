@@ -47,7 +47,12 @@ export interface TeamAttendanceItem extends AttendanceHistoryItem {
 }
 
 /** Roles that may read attendance across the whole tenant. */
-const ORG_WIDE_ROLES: ReadonlySet<Role> = new Set<Role>(["super_admin", "hr_admin", "auditor"]);
+const ORG_WIDE_ROLES: ReadonlySet<Role> = new Set<Role>([
+  "super_admin",
+  "hr_admin",
+  "regional_director",
+  "auditor",
+]);
 
 /** Roles scoped to the employees at their own site. */
 const SITE_SCOPED_ROLES: ReadonlySet<Role> = new Set<Role>(["hr_exec"]);
@@ -99,6 +104,13 @@ export class AttendanceService {
     if (existing) return existing;
 
     const occurredAt = new Date(input.occurredAt);
+    const nowMs = Date.now();
+    if (occurredAt.getTime() > nowMs + 5 * 60_000) {
+      throw new BadRequestException("occurredAt cannot be more than 5 minutes in the future");
+    }
+    if (occurredAt.getTime() < nowMs - 7 * DAY_MS) {
+      throw new BadRequestException("occurredAt is too old for a live punch");
+    }
     const payloadHash = auth.action.payloadHash;
     const actionTokenJti = auth.action.jti;
 
@@ -115,7 +127,7 @@ export class AttendanceService {
             eq(attendanceEvents.employeeId, employee.id),
           ),
         )
-        .orderBy(desc(attendanceEvents.occurredAt), desc(attendanceEvents.recordedAt))
+        .orderBy(desc(attendanceEvents.recordedAt), desc(attendanceEvents.id))
         .limit(1);
 
       const chainable: ChainableEvent = {
@@ -193,7 +205,7 @@ export class AttendanceService {
     const employee = await this.requireEmployee(auth);
     const isOwner = row.employeeId === employee.id;
     const orgWide = auth.roles.some((role) =>
-      ["hr_admin", "payroll", "auditor", "super_admin"].includes(role),
+      ["hr_admin", "payroll", "auditor", "regional_director", "super_admin"].includes(role),
     );
     if (!isOwner && !orgWide) {
       let inScope = false;
@@ -303,6 +315,22 @@ export class AttendanceService {
       .orderBy(desc(attendanceEvents.occurredAt), desc(attendanceEvents.recordedAt))
       .limit(capped);
 
+    const recorderUserIds = [
+      ...new Set(rows.map((r) => r.event.recordedBy).filter((id): id is string => Boolean(id))),
+    ];
+    const recorderNames = new Map<string, string>();
+    if (recorderUserIds.length > 0) {
+      const recorders = await this.db
+        .select({ userId: employees.userId, fullName: employees.fullName })
+        .from(employees)
+        .where(eq(employees.tenantId, auth.tenantId));
+      for (const rec of recorders) {
+        if (recorderUserIds.includes(rec.userId)) {
+          recorderNames.set(rec.userId, rec.fullName);
+        }
+      }
+    }
+
     return rows.map(({ event, employee }) => ({
       id: event.id,
       employeeId: employee.id,
@@ -317,7 +345,7 @@ export class AttendanceService {
       hash: event.hash,
       source: event.source,
       manualReason: event.manualReason,
-      recordedByName: null,
+      recordedByName: event.recordedBy ? (recorderNames.get(event.recordedBy) ?? null) : null,
     }));
   }
 
@@ -359,7 +387,7 @@ export class AttendanceService {
     );
     const clientEventId = randomUUID();
 
-    return this.db.transaction(async (tx) => {
+    const created = await this.db.transaction(async (tx) => {
       // Serialise appends per employee so the hash chain cannot fork.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${target.id}))`);
 
@@ -372,7 +400,7 @@ export class AttendanceService {
             eq(attendanceEvents.employeeId, target.id),
           ),
         )
-        .orderBy(desc(attendanceEvents.occurredAt), desc(attendanceEvents.recordedAt))
+        .orderBy(desc(attendanceEvents.recordedAt), desc(attendanceEvents.id))
         .limit(1);
 
       const chainable: ChainableEvent = {
@@ -413,19 +441,6 @@ export class AttendanceService {
         .returning({ id: attendanceEvents.id, recordedAt: attendanceEvents.recordedAt });
       if (!inserted) throw new BadRequestException("could not append attendance event");
 
-      await this.audit.record({
-        tenantId: auth.tenantId,
-        actorId: auth.userId,
-        action: "attendance.manual",
-        resource: `attendance_event:${inserted.id}`,
-        detail: {
-          employeeId: target.id,
-          eventType: input.type,
-          occurredAt: occurredIso,
-          reason,
-        },
-      });
-
       return {
         eventId: inserted.id,
         hash,
@@ -437,6 +452,21 @@ export class AttendanceService {
         manualReason: reason,
       } satisfies ManualAttendanceResponse;
     });
+
+    await this.audit.record({
+      tenantId: auth.tenantId,
+      actorId: auth.userId,
+      action: "attendance.manual",
+      resource: `attendance_event:${created.eventId}`,
+      detail: {
+        employeeId: target.id,
+        eventType: input.type,
+        occurredAt: occurredIso,
+        reason,
+      },
+    });
+
+    return created;
   }
 
   private async requireEmployee(auth: AuthContext) {

@@ -1,8 +1,14 @@
-import { ProtectedAction, type PunchRequest, type PunchResponse } from "@rfapp/shared";
+import {
+  haversineMeters,
+  ProtectedAction,
+  type PunchRequest,
+  type PunchResponse,
+} from "@rfapp/shared";
 import * as Crypto from "expo-crypto";
-import { useFocusEffect } from "expo-router";
-import { useCallback, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useRef, useState } from "react";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { presentError, useNotifications } from "@/components/notifications";
 import {
   Card,
   EmptyState,
@@ -13,9 +19,10 @@ import {
   Screen,
   SectionTitle,
 } from "@/components/ui";
-import { type AttendanceEvent, api } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { ApiError, type AttendanceEvent, api } from "@/lib/api";
+import { hasSelfServiceAccess, useAuth } from "@/lib/auth";
 import { DEMO_MODE } from "@/lib/config";
+import { type PremisesProbeResult, probeLocationForBanner } from "@/lib/location";
 import { runStepUp, STEP_UP_LABELS, type StepUpStage } from "@/lib/stepup";
 import { radius, spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
@@ -39,39 +46,91 @@ function greeting(): string {
   return "Good evening";
 }
 
-function nextPunchType(events: AttendanceEvent[]): "IN" | "OUT" {
+function nextPunchType(events: AttendanceEvent[]): "IN" | "OUT" | "BREAK_END" {
   const latest = events[0];
   if (!latest) return "IN";
+  if (latest.eventType === "BREAK_START") return "BREAK_END";
   return latest.eventType === "IN" || latest.eventType === "BREAK_END" ? "OUT" : "IN";
+}
+
+function punchLabel(type: PunchRequest["type"]): string {
+  switch (type) {
+    case "IN":
+      return "Punch in";
+    case "OUT":
+      return "Punch out";
+    case "BREAK_START":
+      return "Start break";
+    case "BREAK_END":
+      return "End break";
+  }
 }
 
 export default function PunchScreen() {
   const auth = useAuth();
+  const notifications = useNotifications();
   const { colors, styles } = useThemedStyles(createStyles);
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [stage, setStage] = useState<StepUpStage | null>(null);
+  const stageRef = useRef<StepUpStage | null>(null);
   const [result, setResult] = useState<PunchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [repairing, setRepairing] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
+  const [premisesProbe, setPremisesProbe] = useState<PremisesProbeResult | null>(null);
+  const [checkingPremises, setCheckingPremises] = useState(false);
 
-  const loadHistory = useCallback(async () => {
-    try {
-      const token = await auth.getAccessToken();
-      const list = await api.attendanceHistory(token, 10);
-      setEvents(list);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load attendance.");
-    } finally {
-      setLoading(false);
-    }
-  }, [auth]);
+  const isEmployee = hasSelfServiceAccess(auth.me);
+
+  const checkPremises = useCallback(
+    async (requestPermission = false) => {
+      if (!isEmployee || !auth.me?.site) return;
+      setCheckingPremises(true);
+      try {
+        const next = await probeLocationForBanner({ requestPermission });
+        setPremisesProbe(next);
+      } finally {
+        setCheckingPremises(false);
+      }
+    },
+    [auth.me?.site, isEmployee],
+  );
+
+  const loadHistory = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!isEmployee) {
+        setEvents([]);
+        setLoading(false);
+        return;
+      }
+      try {
+        const token = await auth.getAccessToken();
+        const list = await api.attendanceHistory(token, 10);
+        setEvents(list);
+      } catch (caught) {
+        if (options?.silent) throw caught;
+        const message = caught instanceof Error ? caught.message : "Could not load attendance.";
+        setError(message);
+        notifications.notify({
+          tone: "error",
+          title: "Could not load attendance",
+          message: "Check your connection and pull to refresh.",
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [auth, isEmployee, notifications],
+  );
 
   useFocusEffect(
     useCallback(() => {
+      // Do not fire a competing history fetch when face-check modal closes mid-step-up.
+      if (stageRef.current !== null) return;
       void loadHistory();
-    }, [loadHistory]),
+      void checkPremises(false);
+    }, [checkPremises, loadHistory]),
   );
 
   const todayKey = new Date().toDateString();
@@ -82,43 +141,107 @@ export default function PunchScreen() {
   const latest = todayEvents[0];
   const lastEvent = events[0];
 
-  async function onPunch() {
+  async function onPunch(requestedType: PunchRequest["type"] = punchType) {
     setError(null);
     setResult(null);
 
     if (!auth.device) {
-      setError("This phone is not registered yet. Repair the device binding below.");
+      const msg = "This phone is not registered yet. Repair the device binding below.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Device not registered", message: msg });
       return;
     }
 
-    let currentStage: StepUpStage = "challenge";
+    let currentStage = "challenge" as StepUpStage;
+    stageRef.current = currentStage;
     setStage(currentStage);
-    try {
-      const token = await auth.getAccessToken();
-      const body: PunchRequest = {
-        type: punchType,
-        clientEventId: Crypto.randomUUID(),
-        occurredAt: new Date().toISOString(),
-      };
 
+    let activeToken = "";
+    const body: PunchRequest = {
+      type: requestedType,
+      clientEventId: Crypto.randomUUID(),
+      occurredAt: new Date().toISOString(),
+    };
+
+    try {
+      activeToken = await auth.getAccessToken();
       const response = await runStepUp({
         action: ProtectedAction.ATTENDANCE_PUNCH,
         body,
-        accessToken: token,
+        accessToken: activeToken,
         deviceId: auth.device.deviceId,
         onStage: (next) => {
           currentStage = next;
+          stageRef.current = next;
           setStage(next);
         },
-        apply: (actionToken) => api.punch(token, actionToken, body),
+        apply: (actionToken) => api.punch(activeToken, actionToken, body),
       });
 
       setResult(response);
-      await loadHistory();
+      notifications.notify({
+        tone: "success",
+        title: `${punchLabel(requestedType)} recorded`,
+        message: `Saved at ${formatTime(response.recordedAt)} · hash-chained.`,
+      });
+
+      try {
+        await loadHistory({ silent: true });
+      } catch {
+        notifications.notify({
+          tone: "warn",
+          title: "Punch saved",
+          message: "Could not refresh the latest list right now — reopen History to verify.",
+        });
+      }
     } catch (caught) {
-      const message = caught instanceof Error ? caught.message : "Punch failed.";
-      setError(`${message} (while: ${STEP_UP_LABELS[currentStage]})`);
+      // If the connection dropped right as the server processed the punch,
+      // reconcile against /attendance/me before telling the user it failed.
+      if (
+        (stageRef.current as StepUpStage | null) === "applying" &&
+        caught instanceof ApiError &&
+        caught.status === 0 &&
+        activeToken
+      ) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 800));
+        try {
+          const recent = await api.attendanceHistory(activeToken, 5);
+          const targetMs = Date.parse(body.occurredAt);
+          const matched = recent.find(
+            (ev) =>
+              ev.eventType === requestedType &&
+              Math.abs(Date.parse(ev.occurredAt) - targetMs) <= 30_000,
+          );
+          if (matched) {
+            setEvents(recent);
+            setResult({
+              eventId: matched.id,
+              recordedAt: matched.recordedAt,
+              hash: matched.hash,
+              offlineVerified: matched.offlineVerified,
+            });
+            notifications.notify({
+              tone: "success",
+              title: `${punchLabel(requestedType)} recorded`,
+              message: "Connection flickered, but we confirmed your punch was saved on the server.",
+            });
+            return;
+          }
+        } catch {
+          // Fall through to standard error presentation if reconciliation cannot reach API.
+        }
+      }
+
+      const classified = presentError(notifications, caught, {
+        stage: currentStage,
+        fallbackTitle: "Punch not recorded",
+        onRecheckGps: () => void checkPremises(true),
+        onRetry: () => void onPunch(requestedType),
+        onEnrollFace: () => void onEnrollFace(),
+      });
+      setError(classified.message);
     } finally {
+      stageRef.current = null;
       setStage(null);
     }
   }
@@ -129,8 +252,17 @@ export default function PunchScreen() {
     try {
       await auth.enrollFace();
       await auth.refreshMe();
+      notifications.notify({
+        tone: "success",
+        title: "Face enrolled",
+        message: "You can now punch in/out and submit leave.",
+      });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not enrol the face.");
+      const classified = presentError(notifications, caught, {
+        fallbackTitle: "Face enrolment failed",
+        onRetry: () => void onEnrollFace(),
+      });
+      setError(classified.message);
     } finally {
       setEnrolling(false);
     }
@@ -141,8 +273,17 @@ export default function PunchScreen() {
     setError(null);
     try {
       await auth.reRegisterDevice();
+      notifications.notify({
+        tone: "success",
+        title: "Device repaired",
+        message: "This phone's signing key is now bound to your account.",
+      });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not repair the device.");
+      const classified = presentError(notifications, caught, {
+        fallbackTitle: "Could not repair device",
+        onRetry: () => void onRepair(),
+      });
+      setError(classified.message);
     } finally {
       setRepairing(false);
     }
@@ -150,6 +291,17 @@ export default function PunchScreen() {
 
   const busy = stage !== null;
   const currentStageIndex = stage ? STAGE_ORDER.indexOf(stage) : -1;
+  const assignedSite = auth.me?.site ?? null;
+  const liveDistance =
+    assignedSite && premisesProbe?.status === "ok"
+      ? Math.round(
+          haversineMeters(premisesProbe.lat, premisesProbe.lng, assignedSite.lat, assignedSite.lng),
+        )
+      : null;
+  const liveInside =
+    assignedSite && premisesProbe?.status === "ok" && liveDistance !== null
+      ? liveDistance <= assignedSite.radiusMeters && premisesProbe.accuracyMeters <= 50
+      : null;
 
   return (
     <Screen>
@@ -169,74 +321,172 @@ export default function PunchScreen() {
         />
       </View>
 
-      {auth.deviceError ? (
-        <Card style={styles.warnCard}>
-          <Text style={styles.warnTitle}>Device binding needs attention</Text>
-          <Text style={styles.warnBody}>{auth.deviceError}</Text>
-          <GhostButton
-            label={repairing ? "Repairing…" : "Repair device"}
-            onPress={onRepair}
-            disabled={repairing}
-          />
-        </Card>
-      ) : null}
-
-      {auth.me && !auth.me.faceEnrolled ? (
-        <Card style={styles.warnCard}>
-          <Text style={styles.warnTitle}>Face not enrolled</Text>
-          <Text style={styles.warnBody}>
-            Punching and applying for leave need an enrolled face (AAL2). Enrol once on this phone,
-            then retry.
+      {!isEmployee ? (
+        <Card>
+          <SectionTitle hint="read only">Oversight account</SectionTitle>
+          <Text style={styles.subtitle}>
+            This role does not hold an employee profile or punch in and out. Use Leave to inspect
+            team requests or Profile to check your session.
           </Text>
-          <GhostButton
-            label={enrolling ? "Enrolling…" : "Enrol face now"}
-            onPress={onEnrollFace}
-            disabled={enrolling}
-          />
         </Card>
-      ) : null}
+      ) : (
+        <>
+          {auth.deviceError ? (
+            <Card style={styles.warnCard}>
+              <Text style={styles.warnTitle}>Device binding needs attention</Text>
+              <Text style={styles.warnBody}>{auth.deviceError}</Text>
+              <GhostButton
+                label={repairing ? "Repairing…" : "Repair device"}
+                onPress={onRepair}
+                disabled={repairing}
+              />
+            </Card>
+          ) : null}
 
-      <Card style={styles.statusCard}>
-        <View style={styles.statusHeader}>
-          <Text style={styles.statusLabel}>Today</Text>
-          {latest ? (
-            <Pill
-              label={latest.eventType.replace("_", " ")}
-              tone={latest.eventType === "IN" ? "accent" : "info"}
-            />
-          ) : (
-            <Pill label="Not punched" />
-          )}
-        </View>
+          {auth.me && !auth.me.faceEnrolled ? (
+            <Card style={styles.warnCard}>
+              <Text style={styles.warnTitle}>Face not enrolled</Text>
+              <Text style={styles.warnBody}>
+                Punching and applying for leave need an enrolled face (AAL2). Enrol once on this
+                phone, then retry.
+              </Text>
+              <GhostButton
+                label={enrolling ? "Enrolling…" : "Enrol face now"}
+                onPress={onEnrollFace}
+                disabled={enrolling}
+              />
+            </Card>
+          ) : null}
 
-        <Text style={styles.statusValue}>{latest ? formatTime(latest.occurredAt) : "—"}</Text>
-        <Text style={styles.statusHint}>
-          {latest
-            ? latest.inGeofence
-              ? "Recorded inside a registered site."
-              : "Recorded outside the geofence — review required."
-            : lastEvent
-              ? `No punch today. Last event: ${lastEvent.eventType.replace("_", " ").toLowerCase()} on ${new Date(lastEvent.occurredAt).toLocaleDateString()}.`
-              : "Punch in from here. You must be at a registered site."}
-        </Text>
+          <Card style={styles.statusCard}>
+            <View style={styles.statusHeader}>
+              <Text style={styles.statusLabel}>Today</Text>
+              {latest ? (
+                <Pill
+                  label={latest.eventType.replace("_", " ")}
+                  tone={latest.eventType === "IN" ? "accent" : "info"}
+                />
+              ) : (
+                <Pill label="Not punched" />
+              )}
+            </View>
 
-        {loading ? (
-          <ActivityIndicator color={colors.accent} />
-        ) : (
-          <PrimaryButton
-            label={
-              busy
-                ? stage
-                  ? STEP_UP_LABELS[stage]
-                  : "Working…"
-                : `Punch ${punchType.toLowerCase()}`
-            }
-            onPress={onPunch}
-            busy={busy}
-            disabled={!auth.device}
-          />
-        )}
-      </Card>
+            <Text style={styles.statusValue}>{latest ? formatTime(latest.occurredAt) : "—"}</Text>
+            <Text style={styles.statusHint}>
+              {latest
+                ? latest.inGeofence
+                  ? "Recorded inside a registered site."
+                  : "Recorded outside the geofence — review required."
+                : lastEvent
+                  ? `No punch today. Last event: ${lastEvent.eventType.replace("_", " ").toLowerCase()} on ${new Date(lastEvent.occurredAt).toLocaleDateString()}.`
+                  : "Punch in from here. You must be at a registered site."}
+            </Text>
+
+            {assignedSite ? (
+              <View
+                style={[
+                  styles.premisesBox,
+                  liveInside === true
+                    ? styles.premisesInside
+                    : liveInside === false || premisesProbe?.status === "services_off"
+                      ? styles.premisesOutside
+                      : styles.premisesNeutral,
+                ]}
+              >
+                <View style={styles.premisesRow}>
+                  <View style={styles.premisesCopy}>
+                    <Text
+                      style={[
+                        styles.premisesTitle,
+                        liveInside === true
+                          ? { color: colors.accent }
+                          : liveInside === false
+                            ? { color: colors.danger }
+                            : { color: colors.warn },
+                      ]}
+                    >
+                      {checkingPremises
+                        ? `Checking ${assignedSite.name} GPS…`
+                        : premisesProbe?.status === "ok" && liveDistance !== null
+                          ? premisesProbe.accuracyMeters > 50
+                            ? `Weak GPS signal (±${Math.round(premisesProbe.accuracyMeters)} m)`
+                            : liveDistance <= assignedSite.radiusMeters
+                              ? `Inside ${assignedSite.name} premises`
+                              : `Outside ${assignedSite.name} premises`
+                          : premisesProbe?.status === "services_off"
+                            ? "Location services turned off"
+                            : premisesProbe?.status === "permission_needed"
+                              ? "Location permission needed"
+                              : `Checking ${assignedSite.name} location`}
+                    </Text>
+                    <Text style={styles.premisesBody}>
+                      {premisesProbe?.status === "ok" && liveDistance !== null
+                        ? premisesProbe.accuracyMeters > 50
+                          ? `Accuracy must be ≤ 50 m. Move near a window or open area.`
+                          : liveDistance <= assignedSite.radiusMeters
+                            ? `~${liveDistance} m from office (allowed within ${assignedSite.radiusMeters} m).`
+                            : `You are ~${liveDistance} m away — must be within ${assignedSite.radiusMeters} m to punch.`
+                        : premisesProbe?.status === "services_off"
+                          ? "Enable phone GPS / Location to punch in or out."
+                          : premisesProbe?.status === "permission_needed"
+                            ? "Tap Check GPS to allow location access."
+                            : `Assigned site: ${assignedSite.name} (${assignedSite.radiusMeters} m radius).`}
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => void checkPremises(true)}
+                    disabled={checkingPremises || busy}
+                    style={styles.recheckBtn}
+                  >
+                    <Text style={styles.recheckText}>{checkingPremises ? "…" : "Recheck GPS"}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+
+            {loading ? (
+              <ActivityIndicator color={colors.accent} />
+            ) : (
+              <View style={{ gap: 8 }}>
+                <PrimaryButton
+                  label={
+                    busy ? (stage ? STEP_UP_LABELS[stage] : "Working…") : punchLabel(punchType)
+                  }
+                  onPress={() => void onPunch(punchType)}
+                  busy={busy}
+                  disabled={!auth.device}
+                />
+                {!busy && (latest?.eventType === "IN" || latest?.eventType === "BREAK_END") ? (
+                  <GhostButton
+                    label="Start break"
+                    onPress={() => void onPunch("BREAK_START")}
+                    disabled={!auth.device}
+                  />
+                ) : null}
+                {!busy && latest?.eventType === "BREAK_START" ? (
+                  <GhostButton
+                    label="Punch out"
+                    onPress={() => void onPunch("OUT")}
+                    disabled={!auth.device}
+                  />
+                ) : null}
+              </View>
+            )}
+          </Card>
+
+          <Card>
+            <SectionTitle>Quick access</SectionTitle>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <GhostButton label="Payslips & PDFs" onPress={() => router.push("/payslips")} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <GhostButton label="Shift swaps" onPress={() => router.push("/shift-swaps")} />
+              </View>
+            </View>
+          </Card>
+        </>
+      )}
 
       {busy ? (
         <Card>
@@ -372,4 +622,39 @@ const createStyles = (colors: ThemeColors) =>
     demoBody: { color: colors.warnText, fontSize: 11, lineHeight: 16 },
     explain: { color: colors.muted, fontSize: 12, lineHeight: 18 },
     badge: { borderRadius: radius.sm },
+    premisesBox: {
+      borderRadius: radius.md,
+      borderWidth: 1.5,
+      padding: spacing.md,
+    },
+    premisesInside: {
+      borderColor: colors.successBorder,
+      backgroundColor: colors.successSoft,
+    },
+    premisesOutside: {
+      borderColor: colors.danger,
+      backgroundColor: colors.dangerSoft,
+    },
+    premisesNeutral: {
+      borderColor: colors.warnBorder,
+      backgroundColor: colors.warnSoft,
+    },
+    premisesRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: spacing.sm,
+    },
+    premisesCopy: { flex: 1, gap: 2 },
+    premisesTitle: { fontSize: 13, fontWeight: "700" },
+    premisesBody: { color: colors.text, fontSize: 12, lineHeight: 16 },
+    recheckBtn: {
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.card,
+      borderRadius: radius.sm,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+    },
+    recheckText: { color: colors.text, fontSize: 11, fontWeight: "700" },
   });

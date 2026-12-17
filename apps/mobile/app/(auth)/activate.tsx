@@ -2,6 +2,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useNotifications } from "@/components/notifications";
 import { Card, Field, GhostButton, PrimaryButton } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
 import { spacing, type ThemeColors, useThemedStyles } from "@/theme";
@@ -16,6 +17,7 @@ import { spacing, type ThemeColors, useThemedStyles } from "@/theme";
  */
 export default function ActivateScreen() {
   const { activate } = useAuth();
+  const notifications = useNotifications();
   const { styles } = useThemedStyles(createStyles);
 
   const [email, setEmail] = useState("");
@@ -28,15 +30,21 @@ export default function ActivateScreen() {
 
   async function onSubmit() {
     if (!email || !inviteCode || !password) {
-      setError("Enter your work email, invite code and a new password.");
+      const msg = "Enter your work email, invite code and a new password.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Missing details", message: msg });
       return;
     }
     if (password.length < 8) {
-      setError("Use at least 8 characters for your password.");
+      const msg = "Use at least 8 characters for your password.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Password too short", message: msg });
       return;
     }
     if (password !== confirm) {
-      setError("The two passwords do not match.");
+      const msg = "The two passwords do not match.";
+      setError(msg);
+      notifications.notify({ tone: "warn", title: "Passwords do not match", message: msg });
       return;
     }
 
@@ -45,7 +53,9 @@ export default function ActivateScreen() {
     try {
       await activate({ email, inviteCode, password, tenantSlug });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Activation failed.");
+      const msg = caught instanceof Error ? caught.message : "Activation failed.";
+      setError(msg);
+      notifications.notify({ tone: "error", title: "Activation failed", message: msg });
     } finally {
       setBusy(false);
     }

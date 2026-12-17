@@ -1,7 +1,10 @@
+import { router } from "expo-router";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { presentError, useNotifications } from "@/components/notifications";
 import {
   Card,
+  Field,
   GhostButton,
   KeyValue,
   Pill,
@@ -9,17 +12,23 @@ import {
   Screen,
   SectionTitle,
 } from "@/components/ui";
-import { useAuth } from "@/lib/auth";
+import { api } from "@/lib/api";
+import { hasSelfServiceAccess, useAuth } from "@/lib/auth";
 import { API_HOST } from "@/lib/config";
 import { radius, spacing, type ThemeColors, useTheme, useThemedStyles } from "@/theme";
 
 export default function ProfileScreen() {
   const auth = useAuth();
+  const notifications = useNotifications();
   const { mode, setMode } = useTheme();
   const { styles } = useThemedStyles(createStyles);
-  const [busy, setBusy] = useState<null | "repair" | "enrol">(null);
+  const [busy, setBusy] = useState<null | "repair" | "enrol" | "password">(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const isEmployee = hasSelfServiceAccess(auth.me);
 
   async function run(kind: "repair" | "enrol") {
     setBusy(kind);
@@ -29,12 +38,68 @@ export default function ProfileScreen() {
       if (kind === "repair") {
         await auth.reRegisterDevice();
         setNotice("Device key re-registered.");
+        notifications.notify({
+          tone: "success",
+          title: "Device re-registered",
+          message: "Your new device signing key is bound to this account.",
+        });
       } else {
         await auth.enrollFace();
+        await auth.refreshMe();
         setNotice("Face template enrolled.");
+        notifications.notify({
+          tone: "success",
+          title: "Face enrolled",
+          message: "Your face template is ready for AAL2 punches and leave.",
+        });
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "That did not work.");
+      const classified = presentError(notifications, caught, {
+        fallbackTitle: kind === "repair" ? "Device repair failed" : "Face enrolment failed",
+      });
+      setError(classified.message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function onChangePassword() {
+    if (!currentPassword || newPassword.length < 8) {
+      notifications.notify({
+        tone: "warn",
+        title: "Check password",
+        message: "Enter your current password and a new password of at least 8 characters.",
+      });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      notifications.notify({
+        tone: "warn",
+        title: "Passwords do not match",
+        message: "Re-enter the new password identically.",
+      });
+      return;
+    }
+    setBusy("password");
+    setError(null);
+    setNotice(null);
+    try {
+      const token = await auth.getAccessToken();
+      await api.changePassword(token, { currentPassword, newPassword });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setNotice("Password updated.");
+      notifications.notify({
+        tone: "success",
+        title: "Password updated",
+        message: "Your new password is active for both mobile and web.",
+      });
+    } catch (caught) {
+      const classified = presentError(notifications, caught, {
+        fallbackTitle: "Password update failed",
+      });
+      setError(classified.message);
     } finally {
       setBusy(null);
     }
@@ -141,9 +206,56 @@ export default function ProfileScreen() {
         />
       </Card>
 
+      {isEmployee ? (
+        <Card>
+          <SectionTitle>Self-service shortcuts</SectionTitle>
+          <GhostButton label="My Payslips &amp; PDFs" onPress={() => router.push("/payslips")} />
+          <GhostButton label="Shift Swaps" onPress={() => router.push("/shift-swaps")} />
+        </Card>
+      ) : null}
+
+      <Card>
+        <SectionTitle>Change password</SectionTitle>
+        <Field
+          label="Current password"
+          value={currentPassword}
+          onChangeText={setCurrentPassword}
+          secureTextEntry
+          autoCapitalize="none"
+          placeholder="••••••••"
+        />
+        <Field
+          label="New password"
+          value={newPassword}
+          onChangeText={setNewPassword}
+          secureTextEntry
+          autoCapitalize="none"
+          placeholder="At least 8 characters"
+        />
+        <Field
+          label="Confirm new password"
+          value={confirmPassword}
+          onChangeText={setConfirmPassword}
+          secureTextEntry
+          autoCapitalize="none"
+          placeholder="Repeat new password"
+        />
+        <PrimaryButton
+          label={busy === "password" ? "Updating…" : "Update password"}
+          onPress={() => void onChangePassword()}
+          busy={busy === "password"}
+          disabled={busy !== null}
+        />
+      </Card>
+
       <Card>
         <SectionTitle>Session</SectionTitle>
-        <PrimaryButton label="Lock now" onPress={auth.lock} tone="neutral" />
+        <PrimaryButton
+          label={auth.biometrics.available ? "Lock now" : "Lock now (no biometrics enrolled)"}
+          onPress={auth.lock}
+          tone="neutral"
+          disabled={!auth.biometrics.available}
+        />
         <GhostButton label="Sign out" onPress={() => void auth.signOut()} danger />
       </Card>
 

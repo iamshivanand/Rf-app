@@ -29,6 +29,21 @@ export async function analyzeFace(imageBase64: string): Promise<FaceAnalysis> {
   return RfSecurity.analyzeFace(imageBase64);
 }
 
+export async function analyzeFacePair(
+  frame1Base64: string,
+  frame2Base64: string,
+): Promise<FaceAnalysis> {
+  if (!RfSecurity) {
+    throw new Error(
+      "The face engine is not compiled into this build. Use a development build, not Expo Go.",
+    );
+  }
+  if (typeof RfSecurity.analyzeFacePair === "function") {
+    return RfSecurity.analyzeFacePair(frame1Base64, frame2Base64);
+  }
+  return RfSecurity.analyzeFace(frame2Base64);
+}
+
 let pending: {
   resolve: (proof: FaceProof) => void;
   reject: (error: Error) => void;

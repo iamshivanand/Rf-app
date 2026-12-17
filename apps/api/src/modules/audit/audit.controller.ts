@@ -24,4 +24,13 @@ export class AuditController {
     const parsed = limit ? Number.parseInt(limit, 10) : 100;
     return this.audit.list(auth.tenantId, Number.isFinite(parsed) ? parsed : 100);
   }
+
+  @Get("verify")
+  @RequirePermission(Permission.AUDIT_READ)
+  @ApiOperation({
+    summary: "Verify the integrity of the tenant's hash-chained audit log.",
+  })
+  verify(@CurrentAuth() auth: AuthContext) {
+    return this.audit.verifyChain(auth.tenantId);
+  }
 }

@@ -52,7 +52,14 @@ interface CommandCenter {
   rows: Row[];
 }
 
-const VIEW_ROLES = ["hr_exec", "hr_admin", "payroll", "auditor", "super_admin"];
+const VIEW_ROLES = [
+  "hr_exec",
+  "hr_admin",
+  "regional_director",
+  "payroll",
+  "auditor",
+  "super_admin",
+];
 
 const STATUS_STYLES: Record<string, string> = {
   present: "bg-emerald-500/15 text-emerald-300",
@@ -168,7 +175,7 @@ export default async function CommandCenterPage({
           </p>
         </div>
         <div className="flex items-center gap-2 text-sm">
-          <AutoRefresh />
+          <AutoRefresh defaultEnabled={!date} />
           <Link
             href={`/command-center?date=${shiftDate(view.date, -1)}`}
             className="rounded-md border border-slate-700 px-3 py-1.5 text-slate-300 hover:border-slate-500 hover:text-white"
@@ -303,8 +310,14 @@ export default async function CommandCenterPage({
       </div>
 
       <p className="text-xs text-slate-600">
-        Generated {new Date(view.generatedAt).toLocaleString("en-IN")}. Holiday and week-off people
-        appear in the roll-up but are not counted as absent.
+        Generated{" "}
+        {new Intl.DateTimeFormat("en-IN", {
+          timeZone: view.timeZone,
+          dateStyle: "medium",
+          timeStyle: "short",
+        }).format(new Date(view.generatedAt))}{" "}
+        ({view.timeZone}). Holiday and week-off people appear in the roll-up but are not counted as
+        absent.
       </p>
     </div>
   );

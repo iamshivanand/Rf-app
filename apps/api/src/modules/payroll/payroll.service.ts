@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   BadRequestException,
   ConflictException,
@@ -9,12 +10,16 @@ import {
 import type { Role } from "@rfapp/policy";
 import type {
   CreatePayrollPeriodRequest,
+  MyPayslipSummary,
   PayrollEntryView,
   PayrollExportResponse,
   PayrollPeriodView,
   PayrollPreviewView,
+  SalaryStructureView,
+  UpsertSalaryStructureRequest,
 } from "@rfapp/shared";
 import { and, asc, desc, eq, gte, lt, lte } from "drizzle-orm";
+import type { Redis } from "ioredis";
 import { type Database, DB } from "../../db/db.module.js";
 import {
   attendanceEvents,
@@ -22,11 +27,19 @@ import {
   employees,
   holidays,
   leaveRequests,
+  leaveTypes,
   payrollEntries,
   payrollPeriods,
+  salaryStructures,
+  tenants,
+  users,
 } from "../../db/schema.js";
+import { REDIS } from "../../redis/redis.module.js";
 import type { AuthContext } from "../../security/auth-context.js";
 import { AuditService } from "../audit/audit.service.js";
+import { MailService } from "../mail/mail.service.js";
+import { generatePayslipPdf } from "./payslip-pdf.js";
+import { computeEmployeePayrollMoney } from "./salary-calculator.js";
 
 type PayrollPeriodRow = typeof payrollPeriods.$inferSelect;
 type PayrollEntryRow = typeof payrollEntries.$inferSelect;
@@ -52,7 +65,9 @@ const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 export class PayrollService {
   constructor(
     @Inject(DB) private readonly db: Database,
+    @Inject(REDIS) private readonly redis: Redis,
     private readonly audit: AuditService,
+    private readonly mail: MailService,
   ) {}
 
   async list(auth: AuthContext): Promise<PayrollPeriodView[]> {
@@ -128,6 +143,10 @@ export class PayrollService {
         daysLeave: round2(entries.reduce((sum, entry) => sum + entry.daysLeave, 0)),
         payableDays: round2(entries.reduce((sum, entry) => sum + entry.payableDays, 0)),
         manualCorrections: entries.reduce((sum, entry) => sum + entry.manualCorrections, 0),
+        grossEarnings: round2(entries.reduce((sum, entry) => sum + entry.grossEarnings, 0)),
+        overtimePay: round2(entries.reduce((sum, entry) => sum + entry.overtimePay, 0)),
+        totalDeductions: round2(entries.reduce((sum, entry) => sum + entry.totalDeductions, 0)),
+        netPay: round2(entries.reduce((sum, entry) => sum + entry.netPay, 0)),
       },
       locked,
       generatedAt: new Date().toISOString(),
@@ -161,25 +180,54 @@ export class PayrollService {
       );
 
       if (computed.length > 0) {
+        const structureRows = await tx
+          .select({
+            employeeId: salaryStructures.employeeId,
+            bankAccountNumber: salaryStructures.bankAccountNumber,
+            bankIfsc: salaryStructures.bankIfsc,
+          })
+          .from(salaryStructures)
+          .where(eq(salaryStructures.tenantId, auth.tenantId));
+        const bankByEmp = new Map(structureRows.map((s) => [s.employeeId, s]));
+
         await tx.insert(payrollEntries).values(
-          computed.map((entry) => ({
-            tenantId: auth.tenantId,
-            periodId: period.id,
-            employeeId: entry.employeeId,
-            employeeCode: entry.employeeCode,
-            employeeName: entry.employeeName,
-            daysPresent: entry.daysPresent.toFixed(2),
-            daysLeave: entry.daysLeave.toFixed(2),
-            overlapDays: entry.overlapDays.toFixed(2),
-            payableDays: entry.payableDays.toFixed(2),
-            lopDays: entry.lopDays.toFixed(2),
-            overtimeMinutes: entry.overtimeMinutes,
-            daysManual: entry.daysManual.toFixed(2),
-            manualCorrections: entry.manualCorrections,
-            eventCount: entry.eventCount,
-            firstIn: entry.firstIn ? new Date(entry.firstIn) : null,
-            lastOut: entry.lastOut ? new Date(entry.lastOut) : null,
-          })),
+          computed.map((entry) => {
+            const bank = bankByEmp.get(entry.employeeId);
+            return {
+              tenantId: auth.tenantId,
+              periodId: period.id,
+              employeeId: entry.employeeId,
+              employeeCode: entry.employeeCode,
+              employeeName: entry.employeeName,
+              daysPresent: entry.daysPresent.toFixed(2),
+              daysLeave: entry.daysLeave.toFixed(2),
+              overlapDays: entry.overlapDays.toFixed(2),
+              payableDays: entry.payableDays.toFixed(2),
+              lopDays: entry.lopDays.toFixed(2),
+              overtimeMinutes: entry.overtimeMinutes,
+              daysManual: entry.daysManual.toFixed(2),
+              manualCorrections: entry.manualCorrections,
+              eventCount: entry.eventCount,
+              firstIn: entry.firstIn ? new Date(entry.firstIn) : null,
+              lastOut: entry.lastOut ? new Date(entry.lastOut) : null,
+              grossEarnings: entry.grossEarnings.toFixed(2),
+              basicEarned: entry.basicEarned.toFixed(2),
+              hraEarned: entry.hraEarned.toFixed(2),
+              allowancesEarned: entry.allowancesEarned.toFixed(2),
+              overtimePay: entry.overtimePay.toFixed(2),
+              lopDeduction: entry.lopDeduction.toFixed(2),
+              pfEmployee: entry.pfEmployee.toFixed(2),
+              pfEmployer: entry.pfEmployer.toFixed(2),
+              esiEmployee: entry.esiEmployee.toFixed(2),
+              esiEmployer: entry.esiEmployer.toFixed(2),
+              professionalTax: entry.professionalTax.toFixed(2),
+              tds: entry.tds.toFixed(2),
+              totalDeductions: entry.totalDeductions.toFixed(2),
+              netPay: entry.netPay.toFixed(2),
+              bankAccountNumber: bank?.bankAccountNumber ?? null,
+              bankIfsc: bank?.bankIfsc ?? null,
+            };
+          }),
         );
       }
 
@@ -210,6 +258,22 @@ export class PayrollService {
         payableDays: round2(entries.reduce((sum, entry) => sum + entry.payableDays, 0)),
       },
     });
+
+    const empEmails = await this.db
+      .select({ email: users.email, fullName: employees.fullName })
+      .from(employees)
+      .innerJoin(users, eq(users.id, employees.userId))
+      .where(and(eq(employees.tenantId, auth.tenantId), eq(employees.status, "active")));
+    const month = period.periodStart.slice(0, 7);
+    for (const emp of empEmails) {
+      if (emp.email) {
+        void this.mail.sendMail({
+          to: emp.email,
+          subject: `Payslip published for ${month}`,
+          text: `Hi ${emp.fullName},\n\nYour payslip for ${month} has been published and is available to view and download in RFApp.`,
+        });
+      }
+    }
 
     return this.preview(auth, periodId);
   }
@@ -255,22 +319,30 @@ export class PayrollService {
 
   /** Delete an open period. A locked month must be re-opened first, so the snapshot survives. */
   async remove(auth: AuthContext, periodId: string): Promise<{ id: string; deleted: true }> {
-    const period = await this.requirePeriod(auth.tenantId, periodId);
-    if (period.status === "locked") {
-      throw new ConflictException("re-open the period before deleting it");
-    }
-
-    await this.db.delete(payrollPeriods).where(eq(payrollPeriods.id, period.id));
+    const deleted = await this.db.transaction(async (tx) => {
+      const [period] = await tx
+        .select()
+        .from(payrollPeriods)
+        .where(and(eq(payrollPeriods.tenantId, auth.tenantId), eq(payrollPeriods.id, periodId)))
+        .limit(1)
+        .for("update", { of: payrollPeriods });
+      if (!period) throw new NotFoundException("payroll period not found");
+      if (period.status === "locked") {
+        throw new ConflictException("re-open the period before deleting it");
+      }
+      await tx.delete(payrollPeriods).where(eq(payrollPeriods.id, period.id));
+      return period;
+    });
 
     await this.audit.record({
       tenantId: auth.tenantId,
       actorId: auth.userId,
       action: "payroll.period.delete",
-      resource: `payroll_period:${period.id}`,
-      detail: { month: period.periodStart.slice(0, 7) },
+      resource: `payroll_period:${deleted.id}`,
+      detail: { month: deleted.periodStart.slice(0, 7) },
     });
 
-    return { id: period.id, deleted: true };
+    return { id: deleted.id, deleted: true };
   }
 
   /**
@@ -300,6 +372,20 @@ export class PayrollService {
       "event_count",
       "first_in",
       "last_out",
+      "gross_earnings",
+      "basic_earned",
+      "hra_earned",
+      "allowances_earned",
+      "overtime_pay",
+      "lop_deduction",
+      "pf_employee",
+      "pf_employer",
+      "esi_employee",
+      "esi_employer",
+      "professional_tax",
+      "tds",
+      "total_deductions",
+      "net_pay",
     ];
 
     const lines = [header.join(",")];
@@ -319,6 +405,20 @@ export class PayrollService {
           String(entry.eventCount),
           csvCell(entry.firstIn ?? ""),
           csvCell(entry.lastOut ?? ""),
+          entry.grossEarnings.toFixed(2),
+          entry.basicEarned.toFixed(2),
+          entry.hraEarned.toFixed(2),
+          entry.allowancesEarned.toFixed(2),
+          entry.overtimePay.toFixed(2),
+          entry.lopDeduction.toFixed(2),
+          entry.pfEmployee.toFixed(2),
+          entry.pfEmployer.toFixed(2),
+          entry.esiEmployee.toFixed(2),
+          entry.esiEmployer.toFixed(2),
+          entry.professionalTax.toFixed(2),
+          entry.tds.toFixed(2),
+          entry.totalDeductions.toFixed(2),
+          entry.netPay.toFixed(2),
         ].join(","),
       );
     }
@@ -336,6 +436,407 @@ export class PayrollService {
       contentType: "text/csv; charset=utf-8",
       csv: `${lines.join("\r\n")}\r\n`,
     };
+  }
+
+  async exportBankNeft(auth: AuthContext, periodId: string): Promise<PayrollExportResponse> {
+    const period = await this.requirePeriod(auth.tenantId, periodId);
+    if (period.status !== "locked") {
+      throw new ConflictException("lock the period before exporting bank payout CSV");
+    }
+
+    const rows = await this.db
+      .select()
+      .from(payrollEntries)
+      .where(
+        and(eq(payrollEntries.tenantId, auth.tenantId), eq(payrollEntries.periodId, period.id)),
+      )
+      .orderBy(asc(payrollEntries.employeeCode));
+
+    const month = period.periodStart.slice(0, 7);
+    const header = [
+      "employee_code",
+      "beneficiary_name",
+      "bank_account_number",
+      "ifsc",
+      "net_pay_inr",
+      "narration",
+    ];
+    const lines = [header.join(",")];
+    for (const row of rows) {
+      const net = Number(row.netPay);
+      if (net <= 0 || !row.bankAccountNumber || !row.bankIfsc) continue;
+      lines.push(
+        [
+          csvCell(row.employeeCode),
+          csvCell(row.employeeName),
+          csvCell(row.bankAccountNumber),
+          csvCell(row.bankIfsc),
+          net.toFixed(2),
+          csvCell(`SALARY ${month} ${row.employeeCode}`),
+        ].join(","),
+      );
+    }
+
+    await this.audit.record({
+      tenantId: auth.tenantId,
+      actorId: auth.userId,
+      action: "payroll.period.bank_export",
+      resource: `payroll_period:${period.id}`,
+      detail: { month, transfers: lines.length - 1 },
+    });
+
+    return {
+      filename: `payroll-neft-${month}.csv`,
+      contentType: "text/csv; charset=utf-8",
+      csv: `${lines.join("\r\n")}\r\n`,
+    };
+  }
+
+  async listStructures(auth: AuthContext): Promise<SalaryStructureView[]> {
+    const [empRows, structRows] = await Promise.all([
+      this.db
+        .select({
+          id: employees.id,
+          employeeCode: employees.employeeCode,
+          fullName: employees.fullName,
+          status: employees.status,
+        })
+        .from(employees)
+        .where(eq(employees.tenantId, auth.tenantId))
+        .orderBy(asc(employees.employeeCode)),
+      this.db.select().from(salaryStructures).where(eq(salaryStructures.tenantId, auth.tenantId)),
+    ]);
+
+    const byEmp = new Map(structRows.map((s) => [s.employeeId, s]));
+    return empRows
+      .filter((e) => e.status === "active" || byEmp.has(e.id))
+      .map((emp) => {
+        const s = byEmp.get(emp.id);
+        const basic = s ? Number(s.basicMonthly) : 0;
+        const hra = s ? Number(s.hraMonthly) : 0;
+        const special = s ? Number(s.specialAllowanceMonthly) : 0;
+        const other = s ? Number(s.otherAllowanceMonthly) : 0;
+        return {
+          employeeId: emp.id,
+          employeeCode: emp.employeeCode,
+          employeeName: emp.fullName,
+          effectiveFrom: s?.effectiveFrom ?? "2020-01-01",
+          basicMonthly: basic,
+          hraMonthly: hra,
+          specialAllowanceMonthly: special,
+          otherAllowanceMonthly: other,
+          grossMonthly: round2(basic + hra + special + other),
+          pfApplicable: s?.pfApplicable ?? true,
+          pfWageCap: s?.pfWageCap ?? true,
+          esiApplicable: s?.esiApplicable ?? true,
+          ptApplicable: s?.ptApplicable ?? true,
+          tdsMonthlyOverride:
+            s?.tdsMonthlyOverride !== null && s?.tdsMonthlyOverride !== undefined
+              ? Number(s.tdsMonthlyOverride)
+              : null,
+          overtimeHourlyRate:
+            s?.overtimeHourlyRate !== null && s?.overtimeHourlyRate !== undefined
+              ? Number(s.overtimeHourlyRate)
+              : null,
+          bankAccountNumber: s?.bankAccountNumber ?? null,
+          bankIfsc: s?.bankIfsc ?? null,
+          bankName: s?.bankName ?? null,
+          pan: s?.pan ?? null,
+          uan: s?.uan ?? null,
+          updatedAt: s?.updatedAt ? s.updatedAt.toISOString() : null,
+        };
+      });
+  }
+
+  async upsertStructure(
+    auth: AuthContext,
+    employeeId: string,
+    input: UpsertSalaryStructureRequest,
+  ): Promise<SalaryStructureView> {
+    const [emp] = await this.db
+      .select({
+        id: employees.id,
+        employeeCode: employees.employeeCode,
+        fullName: employees.fullName,
+      })
+      .from(employees)
+      .where(and(eq(employees.tenantId, auth.tenantId), eq(employees.id, employeeId)))
+      .limit(1);
+    if (!emp) throw new NotFoundException("employee not found");
+
+    const now = new Date();
+    const values = {
+      tenantId: auth.tenantId,
+      employeeId: emp.id,
+      effectiveFrom: input.effectiveFrom ?? "2020-01-01",
+      basicMonthly: input.basicMonthly.toFixed(2),
+      hraMonthly: input.hraMonthly.toFixed(2),
+      specialAllowanceMonthly: input.specialAllowanceMonthly.toFixed(2),
+      otherAllowanceMonthly: input.otherAllowanceMonthly.toFixed(2),
+      pfApplicable: input.pfApplicable,
+      pfWageCap: input.pfWageCap,
+      esiApplicable: input.esiApplicable,
+      ptApplicable: input.ptApplicable,
+      tdsMonthlyOverride:
+        input.tdsMonthlyOverride !== null && input.tdsMonthlyOverride !== undefined
+          ? input.tdsMonthlyOverride.toFixed(2)
+          : null,
+      overtimeHourlyRate:
+        input.overtimeHourlyRate !== null && input.overtimeHourlyRate !== undefined
+          ? input.overtimeHourlyRate.toFixed(2)
+          : null,
+      bankAccountNumber: input.bankAccountNumber || null,
+      bankIfsc: input.bankIfsc ? input.bankIfsc.toUpperCase() : null,
+      bankName: input.bankName || null,
+      pan: input.pan ? input.pan.toUpperCase() : null,
+      uan: input.uan || null,
+      updatedAt: now,
+      updatedBy: auth.userId,
+    };
+
+    await this.db
+      .insert(salaryStructures)
+      .values(values)
+      .onConflictDoUpdate({
+        target: [salaryStructures.tenantId, salaryStructures.employeeId],
+        set: {
+          effectiveFrom: values.effectiveFrom,
+          basicMonthly: values.basicMonthly,
+          hraMonthly: values.hraMonthly,
+          specialAllowanceMonthly: values.specialAllowanceMonthly,
+          otherAllowanceMonthly: values.otherAllowanceMonthly,
+          pfApplicable: values.pfApplicable,
+          pfWageCap: values.pfWageCap,
+          esiApplicable: values.esiApplicable,
+          ptApplicable: values.ptApplicable,
+          tdsMonthlyOverride: values.tdsMonthlyOverride,
+          overtimeHourlyRate: values.overtimeHourlyRate,
+          bankAccountNumber: values.bankAccountNumber,
+          bankIfsc: values.bankIfsc,
+          bankName: values.bankName,
+          pan: values.pan,
+          uan: values.uan,
+          updatedAt: values.updatedAt,
+          updatedBy: values.updatedBy,
+        },
+      });
+
+    await this.audit.record({
+      tenantId: auth.tenantId,
+      actorId: auth.userId,
+      action: "payroll.structure.upsert",
+      resource: `employee:${emp.id}`,
+      detail: {
+        employeeCode: emp.employeeCode,
+        grossMonthly: round2(
+          input.basicMonthly +
+            input.hraMonthly +
+            input.specialAllowanceMonthly +
+            input.otherAllowanceMonthly,
+        ),
+      },
+    });
+
+    const all = await this.listStructures(auth);
+    const updated = all.find((s) => s.employeeId === emp.id);
+    if (!updated) throw new NotFoundException("salary structure not found");
+    return updated;
+  }
+
+  async renderPayslipPdf(
+    auth: AuthContext,
+    periodId: string,
+    employeeId: string,
+  ): Promise<{ filename: string; buffer: Buffer }> {
+    const period = await this.requirePeriod(auth.tenantId, periodId);
+    if (period.status !== "locked") {
+      throw new ConflictException("payslips are only available for locked payroll periods");
+    }
+
+    const [[entry], [struct], [tenant]] = await Promise.all([
+      this.db
+        .select()
+        .from(payrollEntries)
+        .where(
+          and(
+            eq(payrollEntries.tenantId, auth.tenantId),
+            eq(payrollEntries.periodId, period.id),
+            eq(payrollEntries.employeeId, employeeId),
+          ),
+        )
+        .limit(1),
+      this.db
+        .select({
+          pan: salaryStructures.pan,
+          uan: salaryStructures.uan,
+          bankName: salaryStructures.bankName,
+        })
+        .from(salaryStructures)
+        .where(
+          and(
+            eq(salaryStructures.tenantId, auth.tenantId),
+            eq(salaryStructures.employeeId, employeeId),
+          ),
+        )
+        .limit(1),
+      this.db
+        .select({ name: tenants.name })
+        .from(tenants)
+        .where(eq(tenants.id, auth.tenantId))
+        .limit(1),
+    ]);
+
+    if (!entry) throw new NotFoundException("payroll entry not found for employee");
+
+    const month = period.periodStart.slice(0, 7);
+    const buffer = generatePayslipPdf({
+      tenantName: tenant?.name ?? "RFApp Organisation",
+      month,
+      periodStart: period.periodStart,
+      periodEnd: period.periodEnd,
+      employeeCode: entry.employeeCode,
+      employeeName: entry.employeeName,
+      department: null,
+      pan: struct?.pan ?? null,
+      uan: struct?.uan ?? null,
+      bankName: struct?.bankName ?? null,
+      bankAccountNumber: entry.bankAccountNumber ?? null,
+      bankIfsc: entry.bankIfsc ?? null,
+      daysPresent: Number(entry.daysPresent),
+      daysLeave: Number(entry.daysLeave),
+      payableDays: Number(entry.payableDays),
+      lopDays: Number(entry.lopDays),
+      overtimeMinutes: entry.overtimeMinutes,
+      basicEarned: Number(entry.basicEarned),
+      hraEarned: Number(entry.hraEarned),
+      allowancesEarned: Number(entry.allowancesEarned),
+      overtimePay: Number(entry.overtimePay),
+      grossEarnings: Number(entry.grossEarnings),
+      lopDeduction: Number(entry.lopDeduction),
+      pfEmployee: Number(entry.pfEmployee),
+      pfEmployer: Number(entry.pfEmployer),
+      esiEmployee: Number(entry.esiEmployee),
+      esiEmployer: Number(entry.esiEmployer),
+      professionalTax: Number(entry.professionalTax),
+      tds: Number(entry.tds),
+      totalDeductions: Number(entry.totalDeductions),
+      netPay: Number(entry.netPay),
+      lockedAt: period.lockedAt ? period.lockedAt.toISOString() : null,
+    });
+
+    return { filename: `payslip-${entry.employeeCode}-${month}.pdf`, buffer };
+  }
+
+  async listMyPayslips(auth: AuthContext): Promise<MyPayslipSummary[]> {
+    const [emp] = await this.db
+      .select({ id: employees.id })
+      .from(employees)
+      .where(and(eq(employees.tenantId, auth.tenantId), eq(employees.userId, auth.userId)))
+      .limit(1);
+    if (!emp) return [];
+
+    const rows = await this.db
+      .select({
+        periodId: payrollPeriods.id,
+        periodStart: payrollPeriods.periodStart,
+        periodEnd: payrollPeriods.periodEnd,
+        lockedAt: payrollPeriods.lockedAt,
+        payableDays: payrollEntries.payableDays,
+        lopDays: payrollEntries.lopDays,
+        overtimeMinutes: payrollEntries.overtimeMinutes,
+        grossEarnings: payrollEntries.grossEarnings,
+        overtimePay: payrollEntries.overtimePay,
+        totalDeductions: payrollEntries.totalDeductions,
+        netPay: payrollEntries.netPay,
+      })
+      .from(payrollEntries)
+      .innerJoin(payrollPeriods, eq(payrollPeriods.id, payrollEntries.periodId))
+      .where(
+        and(
+          eq(payrollEntries.tenantId, auth.tenantId),
+          eq(payrollEntries.employeeId, emp.id),
+          eq(payrollPeriods.status, "locked"),
+        ),
+      )
+      .orderBy(desc(payrollPeriods.periodStart));
+
+    return rows.map((r) => ({
+      periodId: r.periodId,
+      month: r.periodStart.slice(0, 7),
+      periodStart: r.periodStart,
+      periodEnd: r.periodEnd,
+      lockedAt: r.lockedAt ? r.lockedAt.toISOString() : null,
+      payableDays: Number(r.payableDays),
+      lopDays: Number(r.lopDays),
+      overtimeMinutes: r.overtimeMinutes,
+      grossEarnings: Number(r.grossEarnings),
+      overtimePay: Number(r.overtimePay),
+      totalDeductions: Number(r.totalDeductions),
+      netPay: Number(r.netPay),
+    }));
+  }
+
+  async renderMyPayslipPdf(
+    auth: AuthContext,
+    periodId: string,
+  ): Promise<{ filename: string; buffer: Buffer }> {
+    const [emp] = await this.db
+      .select({ id: employees.id })
+      .from(employees)
+      .where(and(eq(employees.tenantId, auth.tenantId), eq(employees.userId, auth.userId)))
+      .limit(1);
+    if (!emp) throw new ForbiddenException("employee profile required");
+    return this.renderPayslipPdf(auth, periodId, emp.id);
+  }
+
+  async createPayslipDownloadToken(
+    auth: AuthContext,
+    periodId: string,
+  ): Promise<{ token: string; expiresInSeconds: number }> {
+    const [emp] = await this.db
+      .select({ id: employees.id })
+      .from(employees)
+      .where(and(eq(employees.tenantId, auth.tenantId), eq(employees.userId, auth.userId)))
+      .limit(1);
+    if (!emp) throw new ForbiddenException("employee profile required");
+
+    // Verify period & entry exist before minting a download token.
+    await this.renderPayslipPdf(auth, periodId, emp.id);
+
+    const token = randomBytes(24).toString("hex");
+    await this.redis.set(
+      `payslipdl:${token}`,
+      JSON.stringify({
+        tenantId: auth.tenantId,
+        userId: auth.userId,
+        employeeId: emp.id,
+        periodId,
+      }),
+      "EX",
+      60,
+    );
+    return { token, expiresInSeconds: 60 };
+  }
+
+  async downloadPayslipByToken(token: string): Promise<{ filename: string; buffer: Buffer }> {
+    if (!/^[a-f0-9]{48}$/.test(token)) {
+      throw new NotFoundException("download link expired or invalid");
+    }
+    const raw = await this.redis.get(`payslipdl:${token}`);
+    if (!raw) throw new NotFoundException("download link expired or invalid");
+    const payload = JSON.parse(raw) as {
+      tenantId: string;
+      userId: string;
+      employeeId: string;
+      periodId: string;
+    };
+    const syntheticAuth: AuthContext = {
+      userId: payload.userId,
+      tenantId: payload.tenantId,
+      roles: [],
+      aal: 1,
+    };
+    return this.renderPayslipPdf(syntheticAuth, payload.periodId, payload.employeeId);
   }
 
   private async requirePeriod(tenantId: string, periodId: string): Promise<PayrollPeriodRow> {
@@ -438,68 +939,74 @@ export class PayrollService {
     const start = new Date(`${periodStart}T00:00:00.000Z`);
     const endExclusive = new Date(new Date(`${periodEnd}T00:00:00.000Z`).getTime() + DAY_MS);
 
-    const [employeeRows, eventRows, leaveRows, settingsRows, holidayRows] = await Promise.all([
-      reader
-        .select({
-          id: employees.id,
-          employeeCode: employees.employeeCode,
-          fullName: employees.fullName,
-          status: employees.status,
-        })
-        .from(employees)
-        .where(eq(employees.tenantId, tenantId))
-        .orderBy(asc(employees.employeeCode)),
-      reader
-        .select({
-          employeeId: attendanceEvents.employeeId,
-          eventType: attendanceEvents.eventType,
-          occurredAt: attendanceEvents.occurredAt,
-          source: attendanceEvents.source,
-        })
-        .from(attendanceEvents)
-        .where(
-          and(
-            eq(attendanceEvents.tenantId, tenantId),
-            gte(attendanceEvents.occurredAt, start),
-            lt(attendanceEvents.occurredAt, endExclusive),
+    const [employeeRows, eventRows, leaveRows, settingsRows, holidayRows, structureRows] =
+      await Promise.all([
+        reader
+          .select({
+            id: employees.id,
+            employeeCode: employees.employeeCode,
+            fullName: employees.fullName,
+            status: employees.status,
+          })
+          .from(employees)
+          .where(eq(employees.tenantId, tenantId))
+          .orderBy(asc(employees.employeeCode)),
+        reader
+          .select({
+            employeeId: attendanceEvents.employeeId,
+            eventType: attendanceEvents.eventType,
+            occurredAt: attendanceEvents.occurredAt,
+            source: attendanceEvents.source,
+          })
+          .from(attendanceEvents)
+          .where(
+            and(
+              eq(attendanceEvents.tenantId, tenantId),
+              gte(attendanceEvents.occurredAt, start),
+              lt(attendanceEvents.occurredAt, endExclusive),
+            ),
+          )
+          .orderBy(asc(attendanceEvents.occurredAt)),
+        reader
+          .select({
+            employeeId: leaveRequests.employeeId,
+            fromDate: leaveRequests.fromDate,
+            toDate: leaveRequests.toDate,
+            halfDay: leaveRequests.halfDay,
+            leaveCode: leaveTypes.code,
+          })
+          .from(leaveRequests)
+          .innerJoin(leaveTypes, eq(leaveTypes.id, leaveRequests.leaveTypeId))
+          .where(
+            and(
+              eq(leaveRequests.tenantId, tenantId),
+              eq(leaveRequests.status, "approved"),
+              lte(leaveRequests.fromDate, periodEnd),
+              gte(leaveRequests.toDate, periodStart),
+            ),
           ),
-        ),
-      reader
-        .select({
-          employeeId: leaveRequests.employeeId,
-          fromDate: leaveRequests.fromDate,
-          toDate: leaveRequests.toDate,
-          halfDay: leaveRequests.halfDay,
-        })
-        .from(leaveRequests)
-        .where(
-          and(
-            eq(leaveRequests.tenantId, tenantId),
-            eq(leaveRequests.status, "approved"),
-            lte(leaveRequests.fromDate, periodEnd),
-            gte(leaveRequests.toDate, periodStart),
+        reader
+          .select({
+            weeklyOffDays: attendanceSettings.weeklyOffDays,
+            overtimeMode: attendanceSettings.overtimeMode,
+            overtimeWeeklyCapMinutes: attendanceSettings.overtimeWeeklyCapMinutes,
+          })
+          .from(attendanceSettings)
+          .where(eq(attendanceSettings.tenantId, tenantId))
+          .limit(1),
+        reader
+          .select({ date: holidays.date })
+          .from(holidays)
+          .where(
+            and(
+              eq(holidays.tenantId, tenantId),
+              gte(holidays.date, periodStart),
+              lte(holidays.date, periodEnd),
+            ),
           ),
-        ),
-      reader
-        .select({
-          weeklyOffDays: attendanceSettings.weeklyOffDays,
-          overtimeMode: attendanceSettings.overtimeMode,
-          overtimeWeeklyCapMinutes: attendanceSettings.overtimeWeeklyCapMinutes,
-        })
-        .from(attendanceSettings)
-        .where(eq(attendanceSettings.tenantId, tenantId))
-        .limit(1),
-      reader
-        .select({ date: holidays.date })
-        .from(holidays)
-        .where(
-          and(
-            eq(holidays.tenantId, tenantId),
-            gte(holidays.date, periodStart),
-            lte(holidays.date, periodEnd),
-          ),
-        ),
-    ]);
+        reader.select().from(salaryStructures).where(eq(salaryStructures.tenantId, tenantId)),
+      ]);
+    const structureByEmp = new Map(structureRows.map((s) => [s.employeeId, s]));
 
     const weeklyOffDays = settingsRows[0]?.weeklyOffDays ?? [0, 6];
     const overtimeMode = settingsRows[0]?.overtimeMode ?? "daily";
@@ -525,8 +1032,8 @@ export class PayrollService {
       return new Date(monday).toISOString().slice(0, 10);
     };
 
-    const acc = new Map<string, Accumulator>();
-    const get = (employeeId: string): Accumulator => {
+    const acc = new Map<string, Accumulator & { dayWorked: Map<string, number> }>();
+    const get = (employeeId: string): Accumulator & { dayWorked: Map<string, number> } => {
       let value = acc.get(employeeId);
       if (!value) {
         value = {
@@ -539,6 +1046,7 @@ export class PayrollService {
           lastOut: null,
           openIn: null,
           weekWorked: new Map<string, number>(),
+          dayWorked: new Map<string, number>(),
         };
         acc.set(employeeId, value);
       }
@@ -569,6 +1077,7 @@ export class PayrollService {
           );
           const weekKey = weekKeyOf(day);
           entry.weekWorked.set(weekKey, (entry.weekWorked.get(weekKey) ?? 0) + minutes);
+          entry.dayWorked.set(day, (entry.dayWorked.get(day) ?? 0) + minutes);
           entry.openIn = null;
         }
         if (event.eventType === "OUT") {
@@ -578,10 +1087,14 @@ export class PayrollService {
     }
 
     for (const leave of leaveRows) {
+      if (leave.leaveCode === "unpaid") continue;
       const from = leave.fromDate > periodStart ? leave.fromDate : periodStart;
       const to = leave.toDate < periodEnd ? leave.toDate : periodEnd;
       const entry = get(leave.employeeId);
-      const days = dateRange(from, to);
+      const days = dateRange(from, to).filter((day) => {
+        const weekday = new Date(`${day}T00:00:00.000Z`).getUTCDay();
+        return !weeklyOffDays.includes(weekday) && !holidaySet.has(day);
+      });
 
       days.forEach((day, index) => {
         // A half-day request counts 0.5 once; it is normally single-day.
@@ -609,21 +1122,51 @@ export class PayrollService {
         : 0;
       const payableDays = round2(present + daysLeave - overlapDays);
 
-      // Weekly OT: minutes beyond the tenant's weekly cap, summed per
-      // ISO week. Daily OT is computed per day by the register engine.
-      const overtimeMinutes =
-        overtimeMode === "weekly" && entry
+      const overtimeMinutes = entry
+        ? overtimeMode === "weekly"
           ? Math.round(
               [...entry.weekWorked.values()].reduce(
                 (sum, minutes) => sum + Math.max(0, minutes - weeklyCapMinutes),
                 0,
               ),
             )
-          : 0;
+          : Math.round(
+              [...entry.dayWorked.values()].reduce(
+                (sum, minutes) => sum + Math.max(0, minutes - 480),
+                0,
+              ),
+            )
+        : 0;
 
       // Loss of pay: working days the ledger cannot cover with a punch or
       // approved leave. Never negative.
       const lopDays = Math.max(0, round2(workingDays - payableDays));
+      const struct = structureByEmp.get(employee.id);
+      const money = computeEmployeePayrollMoney(
+        struct
+          ? {
+              basicMonthly: Number(struct.basicMonthly),
+              hraMonthly: Number(struct.hraMonthly),
+              specialAllowanceMonthly: Number(struct.specialAllowanceMonthly),
+              otherAllowanceMonthly: Number(struct.otherAllowanceMonthly),
+              pfApplicable: struct.pfApplicable,
+              pfWageCap: struct.pfWageCap,
+              esiApplicable: struct.esiApplicable,
+              ptApplicable: struct.ptApplicable,
+              tdsMonthlyOverride:
+                struct.tdsMonthlyOverride !== null ? Number(struct.tdsMonthlyOverride) : null,
+              overtimeHourlyRate:
+                struct.overtimeHourlyRate !== null ? Number(struct.overtimeHourlyRate) : null,
+            }
+          : null,
+        {
+          calendarDays: dateRange(periodStart, periodEnd).length,
+          workingDays,
+          payableDays,
+          lopDays,
+          overtimeMinutes,
+        },
+      );
 
       entries.push({
         employeeId: employee.id,
@@ -640,6 +1183,7 @@ export class PayrollService {
         eventCount: entry?.eventCount ?? 0,
         firstIn: entry?.firstIn ? entry.firstIn.toISOString() : null,
         lastOut: entry?.lastOut ? entry.lastOut.toISOString() : null,
+        ...money,
       });
     }
 
@@ -662,6 +1206,10 @@ interface Accumulator {
 }
 
 function entryFromRow(row: PayrollEntryRow): PayrollEntryView {
+  const grossEarnings = Number(row.grossEarnings);
+  const overtimePay = Number(row.overtimePay);
+  const netPay = Number(row.netPay);
+  const totalDeductions = Number(row.totalDeductions);
   return {
     employeeId: row.employeeId,
     employeeCode: row.employeeCode,
@@ -677,6 +1225,21 @@ function entryFromRow(row: PayrollEntryRow): PayrollEntryView {
     eventCount: row.eventCount,
     firstIn: row.firstIn ? row.firstIn.toISOString() : null,
     lastOut: row.lastOut ? row.lastOut.toISOString() : null,
+    hasSalaryStructure: grossEarnings > 0 || overtimePay > 0 || netPay > 0 || totalDeductions > 0,
+    grossEarnings,
+    basicEarned: Number(row.basicEarned),
+    hraEarned: Number(row.hraEarned),
+    allowancesEarned: Number(row.allowancesEarned),
+    overtimePay,
+    lopDeduction: Number(row.lopDeduction),
+    pfEmployee: Number(row.pfEmployee),
+    pfEmployer: Number(row.pfEmployer),
+    esiEmployee: Number(row.esiEmployee),
+    esiEmployer: Number(row.esiEmployer),
+    professionalTax: Number(row.professionalTax),
+    tds: Number(row.tds),
+    totalDeductions,
+    netPay,
   };
 }
 
@@ -721,5 +1284,6 @@ function round2(value: number): number {
 
 function csvCell(value: string): string {
   if (!value) return "";
-  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }

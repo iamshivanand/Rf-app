@@ -92,16 +92,16 @@ async function main(): Promise<void> {
         session2.data?.refreshToken !== session1.data?.refreshToken,
       `status=${session2.status} body=${JSON.stringify(session2.data).slice(0, 120)}`,
     );
-    const reuse = await call("POST", "/auth/refresh", { refreshToken: session1.data.refreshToken });
-    record("A6 replayed refresh token -> 401", reuse.status === 401);
     const chained = await call("POST", "/auth/refresh", {
       refreshToken: session2.data.refreshToken,
     });
     record(
-      "A7 chained refresh after rotation works",
+      "A6 chained refresh after rotation works",
       chained.status === 200 || chained.status === 201,
       `status=${chained.status} body=${JSON.stringify(chained.data).slice(0, 120)}`,
     );
+    const reuse = await call("POST", "/auth/refresh", { refreshToken: session1.data.refreshToken });
+    record("A7 replayed refresh token -> 401", reuse.status === 401);
   }
   {
     const probeEmail = `ratelimit-probe-${Date.now()}@demo.local`;
@@ -255,8 +255,7 @@ async function main(): Promise<void> {
   // ============================================================ E. leave
   section("E. Leave: working days, two-tier gates, idempotency");
   {
-    // Pick a weekday pair that does not overlap any of the caller's existing
-    // requests — earlier runs may have consumed nearby dates.
+    // Pick a year with enough casual balance and a non-overlapping weekday pair.
     const existing = (await call("GET", "/leave/me?limit=200", undefined, admin)).data as any[];
     const busy = new Set<string>();
     for (const request of existing ?? []) {
@@ -269,17 +268,26 @@ async function main(): Promise<void> {
         busy.add(new Date(cursor).toISOString().slice(0, 10));
       }
     }
+    let targetYear = new Date().getUTCFullYear() + 1;
+    for (let candidate = targetYear; candidate < targetYear + 20; candidate += 1) {
+      const balRes = await call("GET", `/leave/balances?year=${candidate}`, undefined, admin);
+      const casual = (balRes.data as any[] | undefined)?.find((b) => b.code === "casual");
+      if (casual && Number(casual.availableDays) >= 4) {
+        targetYear = candidate;
+        break;
+      }
+    }
     // Seeded fixed-date holidays (Republic Day, Independence Day, Gandhi
     // Jayanti) are excluded from the charge — skip them too.
-    for (let year = 2026; year <= 2028; year += 1) {
-      busy.add(`${year}-01-26`);
-      busy.add(`${year}-08-15`);
-      busy.add(`${year}-10-02`);
-    }
+    busy.add(`${targetYear}-01-26`);
+    busy.add(`${targetYear}-08-15`);
+    busy.add(`${targetYear}-10-02`);
+
     let weekdayPair = { from: "", to: "" };
-    for (let offset = 30; offset < 180; offset += 1) {
-      const from = dateOffset(offset);
-      const to = dateOffset(offset + 1);
+    const startMs = Date.parse(`${targetYear}-02-01T00:00:00Z`);
+    for (let offset = 0; offset < 300; offset += 1) {
+      const from = new Date(startMs + offset * 86_400_000).toISOString().slice(0, 10);
+      const to = new Date(startMs + (offset + 1) * 86_400_000).toISOString().slice(0, 10);
       const day1 = new Date(`${from}T00:00:00Z`).getUTCDay();
       const day2 = new Date(`${to}T00:00:00Z`).getUTCDay();
       if (![0, 6].includes(day1) && ![0, 6].includes(day2) && !busy.has(from) && !busy.has(to)) {
@@ -288,9 +296,9 @@ async function main(): Promise<void> {
       }
     }
     const weekendPair = { from: "", to: "" };
-    for (let offset = 30; offset < 180; offset += 1) {
-      const from = dateOffset(offset);
-      const to = dateOffset(offset + 1);
+    for (let offset = 0; offset < 300; offset += 1) {
+      const from = new Date(startMs + offset * 86_400_000).toISOString().slice(0, 10);
+      const to = new Date(startMs + (offset + 1) * 86_400_000).toISOString().slice(0, 10);
       const day1 = new Date(`${from}T00:00:00Z`).getUTCDay();
       const day2 = new Date(`${to}T00:00:00Z`).getUTCDay();
       if (day1 === 6 && day2 === 0) {

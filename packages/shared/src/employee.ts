@@ -16,7 +16,7 @@ export const CreateEmployeeRequest = z.object({
   siteId: Uuid.nullish(),
   managerId: Uuid.nullish(),
   /** Defaults to ["employee"] when omitted. */
-  roles: z.array(z.string().min(1).max(32)).min(1).max(7).optional(),
+  roles: z.array(z.string().min(1).max(32)).min(1).max(8).optional(),
 });
 
 export type CreateEmployeeRequest = z.infer<typeof CreateEmployeeRequest>;
@@ -31,7 +31,7 @@ export const UpdateEmployeeRequest = z.object({
   siteId: Uuid.nullish(),
   managerId: Uuid.nullish(),
   /** Replaces the whole role set when present. */
-  roles: z.array(z.string().min(1).max(32)).min(1).max(7).optional(),
+  roles: z.array(z.string().min(1).max(32)).min(1).max(8).optional(),
 });
 
 export type UpdateEmployeeRequest = z.infer<typeof UpdateEmployeeRequest>;
@@ -46,6 +46,8 @@ export const EmployeeView = z.object({
   status: z.string(),
   siteId: Uuid.nullable(),
   siteName: z.string().nullable(),
+  managerId: Uuid.nullable().optional(),
+  managerName: z.string().nullable().optional(),
   roles: z.array(z.string()),
   faceEnrolled: z.boolean(),
   deviceCount: z.number().int(),

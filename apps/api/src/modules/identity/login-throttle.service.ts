@@ -1,4 +1,5 @@
 import { HttpException, HttpStatus, Inject, Injectable } from "@nestjs/common";
+import { sha256Hex } from "@rfapp/crypto";
 import type Redis from "ioredis";
 import { REDIS } from "../../redis/redis.module.js";
 
@@ -39,10 +40,12 @@ export class LoginThrottleService {
 
   async recordFailure(email: string): Promise<void> {
     const key = this.key(email);
-    const attempts = await this.redis.incr(key);
-    if (attempts === 1) {
-      await this.redis.expire(key, WINDOW_SECONDS);
-    }
+    await this.redis.eval(
+      "local c = redis.call('INCR', KEYS[1]); if c == 1 then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1])) end; return c",
+      1,
+      key,
+      String(WINDOW_SECONDS),
+    );
   }
 
   async clear(email: string): Promise<void> {
@@ -51,7 +54,6 @@ export class LoginThrottleService {
 
   private key(email: string): string {
     const normalized = email.trim().toLowerCase();
-    // Hash so the store never holds raw tenant email addresses.
-    return `login:fail:${Buffer.from(normalized).toString("base64url")}`;
+    return `login:fail:${sha256Hex(normalized)}`;
   }
 }

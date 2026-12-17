@@ -168,10 +168,14 @@ export function Nav({ me }: { me: MeResponse }) {
           })}
         </nav>
 
-        <div className="hidden text-right sm:block">
+        <Link
+          href="/account"
+          className="hidden rounded-md px-2 py-1 text-right transition hover:bg-slate-900 sm:block"
+          title="Account & password"
+        >
           <p className="text-sm font-medium leading-tight">{displayName}</p>
           <p className="text-xs text-slate-500">{subtitle}</p>
-        </div>
+        </Link>
 
         <ThemeToggle />
 

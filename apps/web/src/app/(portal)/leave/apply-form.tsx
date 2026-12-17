@@ -21,15 +21,6 @@ export interface PortalLeaveBalance {
 const FIELD =
   "mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-500";
 
-function pad(value: number): string {
-  return value.toString().padStart(2, "0");
-}
-
-function today(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-}
-
 /** RFC 4122 v4 id, used as the API idempotency key for this submission. */
 function newRequestId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -43,32 +34,35 @@ function newRequestId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-function dayCount(fromDate: string, toDate: string, halfDay: boolean): number {
-  if (halfDay) return 0.5;
+function workingDayCount(fromDate: string, toDate: string, halfDay: boolean): number {
   const from = Date.parse(`${fromDate}T00:00:00Z`);
   const to = Date.parse(`${toDate}T00:00:00Z`);
   if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return 0;
-  return Math.round((to - from) / 86_400_000) + 1;
+  if (halfDay) {
+    const day = new Date(from).getUTCDay();
+    return day === 0 || day === 6 ? 0 : 0.5;
+  }
+  let count = 0;
+  for (let cursor = from; cursor <= to; cursor += 86_400_000) {
+    const day = new Date(cursor).getUTCDay();
+    if (day !== 0 && day !== 6) count += 1;
+  }
+  return count;
 }
 
-/**
- * Employee self-service leave application for the browser.
- *
- * Submitting here is the AAL1 portal channel: the API records no biometric
- * evidence, keeps the actor in the audit log, and still sends the request to a
- * manager/HR decision. The mobile app remains the AAL2 path.
- */
 export function ApplyLeaveForm({
   types,
   balances,
+  initialDate,
 }: {
   types: PortalLeaveType[];
   balances: PortalLeaveBalance[];
+  initialDate: string;
 }) {
   const router = useRouter();
   const [type, setType] = useState(types[0]?.code ?? "casual");
-  const [fromDate, setFromDate] = useState(today());
-  const [toDate, setToDate] = useState(today());
+  const [fromDate, setFromDate] = useState(initialDate);
+  const [toDate, setToDate] = useState(initialDate);
   const [halfDay, setHalfDay] = useState(false);
   const [reason, setReason] = useState("");
   const [clientRequestId, setClientRequestId] = useState(newRequestId);
@@ -76,7 +70,7 @@ export function ApplyLeaveForm({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const days = dayCount(fromDate, toDate, halfDay);
+  const days = workingDayCount(fromDate, toDate, halfDay);
   const selectedBalance = balances.find((balance) => balance.code === type);
 
   function submit() {

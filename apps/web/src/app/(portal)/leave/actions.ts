@@ -114,3 +114,71 @@ export async function applyLeave(input: ApplyLeaveInput): Promise<DecisionResult
   revalidatePath("/leave");
   return { ok: true };
 }
+
+export async function cancelLeavePortal(requestId: string): Promise<DecisionResult> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, message: "Your session expired. Sign in again." };
+
+  const response = await apiFetch(
+    "/leave/requests/cancel/portal",
+    {
+      method: "POST",
+      body: JSON.stringify({ requestId, reason: "Cancelled from portal" }),
+    },
+    token,
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { ok: false, message: errorMessage(data, "Could not cancel the request.") };
+  }
+  revalidatePath("/leave");
+  return { ok: true, message: "Leave request cancelled." };
+}
+
+export async function encashLeavePortal(input: {
+  type: string;
+  days: number;
+  note?: string;
+}): Promise<DecisionResult> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, message: "Your session expired. Sign in again." };
+
+  const response = await apiFetch(
+    "/leave/encash",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        type: input.type,
+        days: input.days,
+        note: input.note?.trim() || undefined,
+      }),
+    },
+    token,
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { ok: false, message: errorMessage(data, "Could not encash leave.") };
+  }
+  revalidatePath("/leave");
+  return { ok: true, message: `Encashed ${input.days} day(s).` };
+}
+
+export async function runAccrualNow(): Promise<DecisionResult> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, message: "Your session expired. Sign in again." };
+
+  const response = await apiFetch("/leave/accrual/run", { method: "POST" }, token);
+  const data = (await response.json().catch(() => ({}))) as {
+    employeesTouched?: number;
+    monthlyPeriod?: string;
+    message?: string;
+  };
+  if (!response.ok) {
+    return { ok: false, message: errorMessage(data, "Could not run leave accrual.") };
+  }
+  revalidatePath("/leave");
+  return {
+    ok: true,
+    message: `Accrual run complete (${data.employeesTouched ?? 0} employee balance(s) updated).`,
+  };
+}

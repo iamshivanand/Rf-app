@@ -2,6 +2,7 @@ import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { NotificationProvider } from "@/components/notifications";
 import { OfflineBanner } from "@/components/offline-banner";
 import { AuthProvider } from "@/lib/auth";
 import { ThemeProvider, useTheme } from "@/theme";
@@ -22,6 +23,8 @@ function ThemedShell() {
         >
           <Stack.Screen name="(auth)" />
           <Stack.Screen name="(app)" />
+          <Stack.Screen name="payslips" />
+          <Stack.Screen name="shift-swaps" />
           <Stack.Screen
             name="face-check"
             options={{ presentation: "fullScreenModal", animation: "fade" }}
@@ -36,9 +39,11 @@ export default function RootLayout() {
   return (
     <ThemeProvider>
       <SafeAreaProvider>
-        <AuthProvider>
-          <ThemedShell />
-        </AuthProvider>
+        <NotificationProvider>
+          <AuthProvider>
+            <ThemedShell />
+          </AuthProvider>
+        </NotificationProvider>
       </SafeAreaProvider>
     </ThemeProvider>
   );

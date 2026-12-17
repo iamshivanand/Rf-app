@@ -5,6 +5,7 @@ import {
   PayrollClient,
   type PayrollPeriodSummary,
   type PayrollPreviewData,
+  type SalaryStructureRow,
 } from "./payroll-client";
 
 interface MeResponse {
@@ -40,7 +41,10 @@ export default async function PayrollPage({
     );
   }
 
-  const periodsResponse = await apiFetch("/payroll/periods", undefined, token);
+  const [periodsResponse, structuresResponse] = await Promise.all([
+    apiFetch("/payroll/periods", undefined, token),
+    apiFetch("/payroll/structures", undefined, token),
+  ]);
   if (periodsResponse.status === 401) redirect("/login");
   if (!periodsResponse.ok) {
     return (
@@ -57,19 +61,25 @@ export default async function PayrollPage({
   }
 
   const periods = (await periodsResponse.json()) as PayrollPeriodSummary[];
+  const structures = (
+    structuresResponse.ok ? await structuresResponse.json() : []
+  ) as SalaryStructureRow[];
   const params = await searchParams;
   const selectedId = params.period ?? periods[0]?.id ?? null;
 
   let preview: PayrollPreviewData | null = null;
+  let previewError: string | null = null;
   if (selectedId) {
     const previewResponse = await apiFetch(
-      `/payroll/periods/${selectedId}/preview`,
+      `/payroll/periods/${encodeURIComponent(selectedId)}/preview`,
       undefined,
       token,
     );
     if (previewResponse.status === 401) redirect("/login");
     if (previewResponse.ok) {
       preview = (await previewResponse.json()) as PayrollPreviewData;
+    } else {
+      previewError = `Could not load payroll preview (HTTP ${previewResponse.status}).`;
     }
   }
 
@@ -84,9 +94,16 @@ export default async function PayrollPage({
         </p>
       </div>
 
+      {previewError ? (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          {previewError}
+        </div>
+      ) : null}
+
       <PayrollClient
         periods={periods}
         preview={preview}
+        structures={structures}
         canUnlock={me.roles.includes("super_admin")}
       />
     </div>

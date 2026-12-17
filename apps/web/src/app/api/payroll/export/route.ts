@@ -37,11 +37,12 @@ export async function GET(request: Request) {
   }
 
   const body = (await response.json()) as PayrollExportBody;
+  const safeFilename = body.filename.replace(/[^0-9A-Za-z._-]/g, "_") || "payroll-export.csv";
   return new Response(body.csv, {
     status: 200,
     headers: {
       "content-type": body.contentType,
-      "content-disposition": `attachment; filename="${body.filename}"`,
+      "content-disposition": `attachment; filename="${safeFilename}"`,
       "cache-control": "no-store",
     },
   });

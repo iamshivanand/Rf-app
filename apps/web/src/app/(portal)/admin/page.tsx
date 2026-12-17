@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { getAccessToken } from "@/lib/session";
 import { AdminClient, type AdminEmployee, type AdminSite } from "./admin-client";
+import { AdminTabs } from "./admin-tabs";
 import { type AttendanceSettingsView, OfficeSettings } from "./office-settings";
 import type { AssignmentRow, HolidayRow, ShiftRow } from "./workforce-settings";
 import { WorkforceSettings } from "./workforce-settings";
@@ -99,38 +100,82 @@ export default async function AdminPage() {
         </p>
       </div>
 
-      <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {STEPS.map((step, index) => (
-          <li key={step.title} className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-            <span className="text-xs font-semibold text-emerald-400">Step {index + 1}</span>
-            <p className="mt-1 text-sm font-medium text-slate-200">{step.title}</p>
-            <p className="mt-1 text-xs leading-5 text-slate-500">{step.body}</p>
-          </li>
-        ))}
-      </ol>
+      <AdminTabs
+        employeesCount={employees.length}
+        sitesCount={sites.length}
+        employeesPanel={
+          <div className="space-y-8">
+            <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {STEPS.map((step, index) => (
+                <li
+                  key={step.title}
+                  className="rounded-xl border border-slate-800 bg-slate-900/40 p-4"
+                >
+                  <span className="text-xs font-semibold text-emerald-400">Step {index + 1}</span>
+                  <p className="mt-1 text-sm font-medium text-slate-200">{step.title}</p>
+                  <p className="mt-1 text-xs leading-5 text-slate-500">{step.body}</p>
+                </li>
+              ))}
+            </ol>
 
-      {!employeesResponse.ok ? (
-        <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-5 py-4 text-sm text-rose-200">
-          Could not load employees. The API may be unavailable.
-        </p>
-      ) : (
-        <AdminClient employees={employees} sites={sites} currentUserId={me.user.id} />
-      )}
-
-      <OfficeSettings sites={sites} settings={settings} canRun={me.roles.includes("super_admin")} />
-
-      <div className="space-y-2">
-        <h2 className="text-lg font-semibold tracking-tight">Workforce rules</h2>
-        <p className="text-sm text-slate-400">
-          Shift patterns, the holiday calendar and roster assignments. These feed the daily status
-          engine behind the command center, the statutory register and payroll.
-        </p>
-      </div>
-      <WorkforceSettings
-        shifts={shifts}
-        holidays={holidays}
-        assignments={assignments}
-        people={employees.map(({ id, fullName, employeeCode }) => ({ id, fullName, employeeCode }))}
+            {!employeesResponse.ok ? (
+              <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-5 py-4 text-sm text-rose-200">
+                Could not load employees. The API may be unavailable.
+              </p>
+            ) : (
+              <AdminClient employees={employees} sites={sites} currentUserId={me.user.id} />
+            )}
+          </div>
+        }
+        locationsPanel={
+          <OfficeSettings
+            sites={sites}
+            settings={settings}
+            canRun={me.roles.includes("super_admin")}
+            section="locations"
+          />
+        }
+        workforcePanel={
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <h2 className="text-lg font-semibold tracking-tight">Workforce rules</h2>
+              <p className="text-sm text-slate-400">
+                Shift patterns, the holiday calendar and roster assignments. These feed the daily
+                status engine behind the command center, the statutory register and payroll.
+              </p>
+            </div>
+            <WorkforceSettings
+              shifts={shifts}
+              holidays={holidays}
+              assignments={assignments}
+              people={employees
+                .filter((e: { status?: string }) => e.status !== "suspended")
+                .map(
+                  ({
+                    id,
+                    fullName,
+                    employeeCode,
+                  }: {
+                    id: string;
+                    fullName: string;
+                    employeeCode: string;
+                  }) => ({
+                    id,
+                    fullName,
+                    employeeCode,
+                  }),
+                )}
+            />
+          </div>
+        }
+        automationPanel={
+          <OfficeSettings
+            sites={sites}
+            settings={settings}
+            canRun={me.roles.includes("super_admin")}
+            section="automation"
+          />
+        }
       />
     </div>
   );

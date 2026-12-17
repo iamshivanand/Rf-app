@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { FlatList, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useNotifications } from "@/components/notifications";
 import { EmptyState, Pill } from "@/components/ui";
 import { type AttendanceEvent, api } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { hasSelfServiceAccess, useAuth } from "@/lib/auth";
 import { radius, spacing, type ThemeColors, useThemedStyles } from "@/theme";
 
 function formatDateTime(value: string): string {
@@ -24,20 +25,30 @@ function toneFor(type: string): "accent" | "info" | "warn" | "neutral" {
 
 export default function HistoryScreen() {
   const auth = useAuth();
+  const notifications = useNotifications();
   const { colors, styles } = useThemedStyles(createStyles);
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const isEmployee = hasSelfServiceAccess(auth.me);
+
   const load = useCallback(async () => {
+    if (!isEmployee) {
+      setEvents([]);
+      setError(null);
+      return;
+    }
     try {
       const token = await auth.getAccessToken();
       setEvents(await api.attendanceHistory(token, 100));
       setError(null);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load history.");
+      const msg = caught instanceof Error ? caught.message : "Could not load history.";
+      setError(msg);
+      notifications.notify({ tone: "error", title: "Could not load history", message: msg });
     }
-  }, [auth]);
+  }, [auth, isEmployee, notifications]);
 
   useEffect(() => {
     void load();
@@ -74,8 +85,12 @@ export default function HistoryScreen() {
         }
         ListEmptyComponent={
           <EmptyState
-            title="No events yet"
-            body="Punch in from the Punch tab and your history will build up here."
+            title={isEmployee ? "No events yet" : "Oversight account"}
+            body={
+              isEmployee
+                ? "Punch in from the Punch tab and your history will build up here."
+                : "This role has no personal attendance log."
+            }
           />
         }
         renderItem={({ item }) => (

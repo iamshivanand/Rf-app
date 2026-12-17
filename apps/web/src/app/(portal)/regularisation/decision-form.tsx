@@ -7,7 +7,13 @@ import { decideRegularisation } from "./actions";
  * Approve/reject controls for one pending correction. The note is mandatory on
  * the server too, and the same text ends up in the audit log.
  */
-export function RegularisationDecisionForm({ requestId }: { requestId: string }) {
+export function RegularisationDecisionForm({
+  requestId,
+  onDecided,
+}: {
+  requestId: string;
+  onDecided?: (summary: string) => void;
+}) {
   const [note, setNote] = useState("");
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -18,7 +24,13 @@ export function RegularisationDecisionForm({ requestId }: { requestId: string })
     startTransition(async () => {
       const result = await decideRegularisation(requestId, decision, note);
       if (result.ok) {
-        setDone(decision === "approve" ? "Approved" : "Rejected");
+        const label = decision === "approve" ? "Approved" : "Rejected";
+        setDone(label);
+        onDecided?.(
+          decision === "approve"
+            ? "Attendance correction approved."
+            : "Attendance correction rejected.",
+        );
       } else {
         setError(result.message ?? "The decision was not recorded.");
       }

@@ -30,6 +30,9 @@ export interface VerifyEcdsaParams {
  */
 export function verifyEcdsaP256(params: VerifyEcdsaParams): boolean {
   const { publicKeyJwk, data, signatureB64 } = params;
+  if (publicKeyJwk.kty !== "EC" || publicKeyJwk.crv !== "P-256") {
+    return false;
+  }
   let key: ReturnType<typeof createPublicKey>;
   try {
     key = createPublicKey({ key: publicKeyJwk as never, format: "jwk" });

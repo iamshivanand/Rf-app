@@ -24,7 +24,7 @@ import type { AuthContext } from "../../security/auth-context.js";
 import { computeDailyStatus, type ShiftRule } from "./daily-status.js";
 import { zonedDateString } from "./time-zone.js";
 
-const ORG_WIDE_ROLES = ["hr_admin", "payroll", "auditor", "super_admin"];
+const ORG_WIDE_ROLES = ["hr_admin", "payroll", "auditor", "regional_director", "super_admin"];
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 86_400_000;
 
@@ -102,23 +102,39 @@ export class CommandCenterService {
     }
 
     const orgWide = auth.roles.some((role) => ORG_WIDE_ROLES.includes(role));
+    const isHrExec = auth.roles.includes("hr_exec");
     let scopedSiteId: string | null = null;
+    let scopedManagerId: string | null = null;
     if (!orgWide) {
       const [caller] = await this.db
-        .select({ siteId: employees.siteId })
+        .select({ id: employees.id, siteId: employees.siteId })
         .from(employees)
         .where(and(eq(employees.tenantId, auth.tenantId), eq(employees.userId, auth.userId)))
         .limit(1);
-      scopedSiteId = caller?.siteId ?? null;
-      if (!scopedSiteId) {
-        return {
-          date,
-          timeZone,
-          generatedAt: now.toISOString(),
-          counts: emptyCounts(),
-          sites: [],
-          rows: [],
-        };
+      if (isHrExec) {
+        scopedSiteId = caller?.siteId ?? null;
+        if (!scopedSiteId) {
+          return {
+            date,
+            timeZone,
+            generatedAt: now.toISOString(),
+            counts: emptyCounts(),
+            sites: [],
+            rows: [],
+          };
+        }
+      } else {
+        scopedManagerId = caller?.id ?? null;
+        if (!scopedManagerId) {
+          return {
+            date,
+            timeZone,
+            generatedAt: now.toISOString(),
+            counts: emptyCounts(),
+            sites: [],
+            rows: [],
+          };
+        }
       }
     }
 
@@ -142,6 +158,7 @@ export class CommandCenterService {
           code: employees.employeeCode,
           name: employees.fullName,
           siteId: employees.siteId,
+          managerId: employees.managerId,
           status: employees.status,
         })
         .from(employees)
@@ -239,6 +256,7 @@ export class CommandCenterService {
 
     for (const employee of employeeRows) {
       if (scopedSiteId && employee.siteId !== scopedSiteId) continue;
+      if (scopedManagerId && employee.managerId !== scopedManagerId) continue;
 
       const overrideShiftId = overrideByEmployee.get(employee.id);
       const hasOverride = overrideByEmployee.has(employee.id);
@@ -347,16 +365,217 @@ export class CommandCenterService {
     }
 
     const now = new Date();
-    const rows: AttendanceRegisterRow[] = [];
-    let timeZone = "Asia/Kolkata";
+    const [settings] = await this.db
+      .select()
+      .from(attendanceSettings)
+      .where(eq(attendanceSettings.tenantId, auth.tenantId))
+      .limit(1);
+    const timeZone = settings?.timeZone ?? "Asia/Kolkata";
+    const weeklyOffDays = settings?.weeklyOffDays ?? [0, 6];
 
+    const orgWide = auth.roles.some((role) => ORG_WIDE_ROLES.includes(role));
+    const isHrExec = auth.roles.includes("hr_exec");
+    let scopedSiteId: string | null = null;
+    let scopedManagerId: string | null = null;
+    if (!orgWide) {
+      const [caller] = await this.db
+        .select({ id: employees.id, siteId: employees.siteId })
+        .from(employees)
+        .where(and(eq(employees.tenantId, auth.tenantId), eq(employees.userId, auth.userId)))
+        .limit(1);
+      if (isHrExec) {
+        scopedSiteId = caller?.siteId ?? null;
+        if (!scopedSiteId) return { from, to, timeZone, generatedAt: now.toISOString(), rows: [] };
+      } else {
+        scopedManagerId = caller?.id ?? null;
+        if (!scopedManagerId)
+          return { from, to, timeZone, generatedAt: now.toISOString(), rows: [] };
+      }
+    }
+
+    const eventFrom = new Date(start - 2 * DAY_MS);
+    const eventTo = new Date(end + 3 * DAY_MS);
+
+    const [
+      employeeRows,
+      siteRows,
+      shiftRows,
+      assignmentRows,
+      overrideRows,
+      holidayRows,
+      leaveRows,
+      eventRows,
+    ] = await Promise.all([
+      this.db
+        .select({
+          id: employees.id,
+          code: employees.employeeCode,
+          name: employees.fullName,
+          siteId: employees.siteId,
+          managerId: employees.managerId,
+        })
+        .from(employees)
+        .where(and(eq(employees.tenantId, auth.tenantId), eq(employees.status, "active"))),
+      this.db
+        .select({ id: sites.id, name: sites.name })
+        .from(sites)
+        .where(eq(sites.tenantId, auth.tenantId)),
+      this.db.select().from(shifts).where(eq(shifts.tenantId, auth.tenantId)),
+      this.db.select().from(shiftAssignments).where(eq(shiftAssignments.tenantId, auth.tenantId)),
+      this.db
+        .select({
+          employeeId: shiftOverrides.employeeId,
+          workDate: shiftOverrides.workDate,
+          shiftId: shiftOverrides.shiftId,
+        })
+        .from(shiftOverrides)
+        .where(
+          and(
+            eq(shiftOverrides.tenantId, auth.tenantId),
+            gte(shiftOverrides.workDate, from),
+            lte(shiftOverrides.workDate, to),
+          ),
+        ),
+      this.db
+        .select()
+        .from(holidays)
+        .where(
+          and(
+            eq(holidays.tenantId, auth.tenantId),
+            gte(holidays.date, from),
+            lte(holidays.date, to),
+          ),
+        ),
+      this.db
+        .select({
+          employeeId: leaveRequests.employeeId,
+          fromDate: leaveRequests.fromDate,
+          toDate: leaveRequests.toDate,
+          halfDay: leaveRequests.halfDay,
+        })
+        .from(leaveRequests)
+        .where(
+          and(
+            eq(leaveRequests.tenantId, auth.tenantId),
+            eq(leaveRequests.status, "approved"),
+            lte(leaveRequests.fromDate, to),
+            gte(leaveRequests.toDate, from),
+          ),
+        ),
+      this.db
+        .select({
+          employeeId: attendanceEvents.employeeId,
+          eventType: attendanceEvents.eventType,
+          occurredAt: attendanceEvents.occurredAt,
+        })
+        .from(attendanceEvents)
+        .where(
+          and(
+            eq(attendanceEvents.tenantId, auth.tenantId),
+            gte(attendanceEvents.occurredAt, eventFrom),
+            lte(attendanceEvents.occurredAt, eventTo),
+          ),
+        ),
+    ]);
+
+    const filteredEmployees = employeeRows
+      .filter((e) => {
+        if (scopedSiteId && e.siteId !== scopedSiteId) return false;
+        if (scopedManagerId && e.managerId !== scopedManagerId) return false;
+        if (siteId && e.siteId !== siteId) return false;
+        return true;
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const siteNames = new Map(siteRows.map((s) => [s.id, s.name]));
+    const shiftById = new Map(
+      shiftRows.map((s) => [
+        s.id,
+        {
+          name: s.name,
+          segments: s.segments,
+          graceMinutes: s.graceMinutes,
+          earlyExitGraceMinutes: s.earlyExitGraceMinutes,
+          halfDayMinutes: s.halfDayMinutes,
+          fullDayMinutes: s.fullDayMinutes,
+          overtimeAfterMinutes: s.overtimeAfterMinutes,
+        } satisfies ShiftRule,
+      ]),
+    );
+    const holidayByDate = new Map(holidayRows.map((h) => [h.date, h.name]));
+    const overridesByKey = new Map(
+      overrideRows.map((o) => [`${o.employeeId}:${o.workDate}`, o.shiftId]),
+    );
+    const assignmentsByEmp = new Map<string, typeof assignmentRows>();
+    for (const a of assignmentRows) {
+      const list = assignmentsByEmp.get(a.employeeId) ?? [];
+      list.push(a);
+      assignmentsByEmp.set(a.employeeId, list);
+    }
+    const eventsByEmp = new Map<string, { type: string; occurredAt: Date }[]>();
+    for (const ev of eventRows) {
+      const list = eventsByEmp.get(ev.employeeId) ?? [];
+      list.push({ type: ev.eventType, occurredAt: ev.occurredAt });
+      eventsByEmp.set(ev.employeeId, list);
+    }
+
+    const rows: AttendanceRegisterRow[] = [];
     for (let cursor = start; cursor <= end; cursor += DAY_MS) {
       const date = new Date(cursor).toISOString().slice(0, 10);
-      const view = await this.get(auth, date);
-      timeZone = view.timeZone;
-      for (const row of view.rows) {
-        if (siteId && row.siteId !== siteId) continue;
-        rows.push({ ...row, date });
+      const holidayName = holidayByDate.get(date) ?? null;
+
+      for (const employee of filteredEmployees) {
+        const key = `${employee.id}:${date}`;
+        const hasOverride = overridesByKey.has(key);
+        const overrideShiftId = overridesByKey.get(key);
+        const assignment = (assignmentsByEmp.get(employee.id) ?? [])
+          .filter((a) => a.effectiveFrom <= date && (!a.effectiveTo || a.effectiveTo >= date))
+          .sort((a, b) => (a.effectiveFrom < b.effectiveFrom ? 1 : -1))[0];
+        const shift = hasOverride
+          ? overrideShiftId
+            ? (shiftById.get(overrideShiftId) ?? null)
+            : null
+          : assignment
+            ? (shiftById.get(assignment.shiftId) ?? null)
+            : null;
+        const leaveForDay = leaveRows.find(
+          (l) => l.employeeId === employee.id && l.fromDate <= date && l.toDate >= date,
+        );
+        const leaveDays = leaveForDay ? (leaveForDay.halfDay ? 0.5 : 1) : 0;
+
+        const result = computeDailyStatus({
+          date,
+          timeZone,
+          weeklyOffDays,
+          shift,
+          holidayName,
+          leaveDays,
+          events: eventsByEmp.get(employee.id) ?? [],
+          now,
+        });
+
+        rows.push({
+          date,
+          employeeId: employee.id,
+          employeeCode: employee.code,
+          employeeName: employee.name,
+          siteId: employee.siteId,
+          siteName: employee.siteId ? (siteNames.get(employee.siteId) ?? null) : null,
+          shiftId: hasOverride ? (overrideShiftId ?? null) : (assignment?.shiftId ?? null),
+          shiftName: shift?.name ?? null,
+          status: result.status,
+          firstIn: result.firstIn?.toISOString() ?? null,
+          lastOut: result.lastOut?.toISOString() ?? null,
+          workedMinutes: result.workedMinutes,
+          late: result.late,
+          lateMinutes: result.lateMinutes,
+          earlyExit: result.earlyExit,
+          earlyExitMinutes: result.earlyExitMinutes,
+          overtimeMinutes: result.overtimeMinutes,
+          missingOut: result.missingOut,
+          leaveDays,
+          holidayName,
+        });
       }
     }
 

@@ -1,4 +1,4 @@
-import { Controller, Get, Inject } from "@nestjs/common";
+import { Controller, Get, Inject, ServiceUnavailableException } from "@nestjs/common";
 import { ApiOperation, ApiTags } from "@nestjs/swagger";
 import { sql } from "drizzle-orm";
 import type Redis from "ioredis";
@@ -19,12 +19,16 @@ export class HealthController {
   @ApiOperation({ summary: "Liveness/readiness probe for the API and its dependencies." })
   async check() {
     const [db, redis] = await Promise.all([this.pingDb(), this.pingRedis()]);
-    return {
+    const payload = {
       status: db && redis ? "ok" : "degraded",
       db,
       redis,
       timestamp: new Date().toISOString(),
     };
+    if (!db || !redis) {
+      throw new ServiceUnavailableException(payload);
+    }
+    return payload;
   }
 
   private async pingDb(): Promise<boolean> {

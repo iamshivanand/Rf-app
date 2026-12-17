@@ -30,7 +30,15 @@ interface RegisterView {
   rows: RegisterRow[];
 }
 
-const REPORT_ROLES = ["manager", "hr_exec", "hr_admin", "payroll", "auditor", "super_admin"];
+const REPORT_ROLES = [
+  "manager",
+  "hr_exec",
+  "hr_admin",
+  "regional_director",
+  "payroll",
+  "auditor",
+  "super_admin",
+];
 
 const STATUS_STYLES: Record<string, string> = {
   present: "bg-emerald-500/15 text-emerald-300",
